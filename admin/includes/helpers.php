@@ -332,7 +332,7 @@ if (!function_exists('format_datetime')) {
 }
 
 if (!function_exists('format_utc_datetime')) {
-    function format_utc_datetime(?string $date, string $fallback = 'â€”'): string
+    function format_utc_datetime(?string $date, string $fallback = '—'): string
     {
         if (!$date) {
             return $fallback;
@@ -346,6 +346,26 @@ if (!function_exists('format_utc_datetime')) {
         } catch (Throwable $e) {
             return $fallback;
         }
+    }
+}
+
+if (!function_exists('admin_recent_months')) {
+    /**
+     * Devuelve los últimos $count meses (de más antiguo a más reciente) indexados por 'Y-m',
+     * calculados desde el primer día del mes para evitar saltos en días 29, 30 y 31.
+     *
+     * @return array<string, DateTimeImmutable>
+     */
+    function admin_recent_months(int $count, ?DateTimeImmutable $reference = null): array
+    {
+        $count = max(1, $count);
+        $base = ($reference ?? new DateTimeImmutable('today'))->modify('first day of this month');
+        $months = [];
+        for ($i = $count - 1; $i >= 0; $i--) {
+            $dt = $base->modify("-{$i} months");
+            $months[$dt->format('Y-m')] = $dt;
+        }
+        return $months;
     }
 }
 

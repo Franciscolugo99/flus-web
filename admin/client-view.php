@@ -490,9 +490,8 @@ $client_activity = array_slice($client_activity, 0, 12);
 
 // Mini chart — ingresos últimos 6 meses
 $mini_months = [];
-for ($i = 5; $i >= 0; $i--) {
-    $m = date('Y-m', strtotime("-$i months"));
-    $mini_months[$m] = ['label' => date('M', strtotime("-$i months")), 'total' => 0];
+foreach (admin_recent_months(6) as $m => $dt) {
+    $mini_months[$m] = ['label' => $dt->format('M'), 'total' => 0];
 }
 $mini_rows = $pdo->prepare("
     SELECT DATE_FORMAT(paid_at,'%Y-%m') AS m, COALESCE(SUM(amount),0) AS total

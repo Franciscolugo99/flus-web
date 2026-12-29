@@ -1,5 +1,5 @@
 /* ============================================================
-   FLUS Admin â€” admin.js v2.0
+   FLUS Admin — admin.js v2.1
    Vanilla JS, sin dependencias externas
    ============================================================ */
 
@@ -37,15 +37,28 @@ document.addEventListener('DOMContentLoaded', function () {
   });
 });
 
+// ============================================================
+// COPY TO CLIPBOARD — handler único con toast feedback
+// ============================================================
 document.addEventListener('click', function (e) {
-  const btn = e.target.closest('[data-copy][data-copy-label]');
+  const btn = e.target.closest('[data-copy]');
   if (!btn) return;
 
   e.preventDefault();
   e.stopImmediatePropagation();
 
-  const text = btn.dataset.copy;
-  const label = btn.dataset.copyLabel || 'Copiado al portapapeles';
+  const text = btn.dataset.copy || '';
+  const label = btn.dataset.copyLabel || '✓ Licencia copiada al portapapeles';
+  const showOk = function () {
+    const orig = btn.textContent;
+    btn.textContent = '✓ OK';
+    btn.style.color = '#00c896';
+    setTimeout(function () {
+      btn.textContent = orig;
+      btn.style.color = '';
+    }, 1500);
+    showCopyToast(label);
+  };
 
   if (!navigator.clipboard) {
     const ta = document.createElement('textarea');
@@ -54,20 +67,11 @@ document.addEventListener('click', function (e) {
     ta.select();
     document.execCommand('copy');
     ta.remove();
-    showCopyToast(label);
+    showOk();
     return;
   }
 
-  navigator.clipboard.writeText(text).then(function () {
-    const orig = btn.textContent;
-    btn.textContent = 'OK';
-    btn.style.color = '#00c896';
-    setTimeout(function () {
-      btn.textContent = orig;
-      btn.style.color = '';
-    }, 1500);
-    showCopyToast(label);
-  }).catch(function () {
+  navigator.clipboard.writeText(text).then(showOk).catch(function () {
     showCopyToast('Error al copiar');
   });
 });
@@ -168,49 +172,15 @@ function showConfirmDialog(message, onConfirm) {
   cancel.focus();
 }
 // ============================================================
-// AUTO-DISMISS ALERTS (5 seg)
+// AUTO-DISMISS ALERTS (5 seg solo success/info)
 // ============================================================
 document.addEventListener('DOMContentLoaded', function () {
-  document.querySelectorAll('.alert').forEach(function (el) {
+  document.querySelectorAll('.alert-success, .alert--success, .alert-info, .alert--info').forEach(function (el) {
     setTimeout(function () {
       el.style.transition = 'opacity .5s ease';
       el.style.opacity = '0';
       setTimeout(function () { el.remove(); }, 500);
     }, 5000);
-  });
-});
-
-// ============================================================
-// COPY LICENSE KEY â€” con toast feedback
-// ============================================================
-document.addEventListener('click', function (e) {
-  const btn = e.target.closest('[data-copy]');
-  if (!btn) return;
-  const text = btn.dataset.copy;
-
-  if (!navigator.clipboard) {
-    // Fallback para HTTP
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
-    showCopyToast('âœ“ Copiado al portapapeles');
-    return;
-  }
-
-  navigator.clipboard.writeText(text).then(function () {
-    const orig = btn.textContent;
-    btn.textContent = 'âœ“ OK';
-    btn.style.color = '#00c896';
-    setTimeout(function () {
-      btn.textContent = orig;
-      btn.style.color = '';
-    }, 1500);
-    showCopyToast('âœ“ Licencia copiada al portapapeles');
-  }).catch(function () {
-    showCopyToast('Error al copiar');
   });
 });
 
@@ -272,15 +242,29 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 
 // ============================================================
-// FORM: Prevent double-submit on any form button
+// FORM: Prevent double-submit on any form button (respeta defaultPrevented y bfcache)
 // ============================================================
 document.addEventListener('submit', function(e) {
   const form = e.target;
+  if (e.defaultPrevented || form.hasAttribute('data-allow-resubmit')) return;
   if (form.dataset.submitting) { e.preventDefault(); return; }
   form.dataset.submitting = '1';
   const btns = form.querySelectorAll('button[type=submit], input[type=submit]');
   btns.forEach(function(btn) {
-    setTimeout(function() { btn.disabled = true; }, 0);
+    btn.dataset.disabledBySubmit = '1';
+    setTimeout(function() {
+      if (form.dataset.submitting) btn.disabled = true;
+    }, 0);
+  });
+});
+
+window.addEventListener('pageshow', function () {
+  document.querySelectorAll('form[data-submitting]').forEach(function (form) {
+    delete form.dataset.submitting;
+    form.querySelectorAll('[data-disabled-by-submit]').forEach(function (btn) {
+      btn.disabled = false;
+      delete btn.dataset.disabledBySubmit;
+    });
   });
 });
 
@@ -294,7 +278,7 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 });
 
-// Keyboard shortcut: Ctrl+K â†’ focus search
+// Keyboard shortcut: Ctrl+K → focus search
 document.addEventListener('keydown', function(e) {
   if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
     e.preventDefault();

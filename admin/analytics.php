@@ -300,10 +300,9 @@ $growth_pct = $kpi['new_last_month'] > 0
 // INGRESOS POR MES (últimos N meses)
 // ============================================================
 $months_map = [];
-for ($i = $period - 1; $i >= 0; $i--) {
-    $m = date('Y-m', strtotime("-$i months"));
+foreach (admin_recent_months($period) as $m => $dt) {
     $months_map[$m] = [
-        'label'   => date('M Y', strtotime("-$i months")),
+        'label'   => $dt->format('M Y'),
         'revenue' => 0,
         'count'   => 0,
         'clients' => 0,

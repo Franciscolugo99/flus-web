@@ -109,14 +109,14 @@ if ($schemaReady) {
   </div>
 
   <?php if (!$schemaReady): ?>
-    <div class="alert alert-error">No se pudo preparar el esquema de sincronizacion cloud.</div>
+    <div class="alert alert-error">No se pudo preparar el esquema de sincronización cloud.</div>
   <?php else: ?>
     <?php if ($selectedClient): ?>
       <div class="cloud-focus-bar">
         <div>
           <span class="eyebrow">Cliente seleccionado</span>
           <strong><?= e($selectedClient['trade_name'] ?: $selectedClient['legal_name']) ?></strong>
-          <span>Los datos de ventas, stock, eventos e instalaciones estan filtrados por este cliente.</span>
+          <span>Los datos de ventas, stock, eventos e instalaciones están filtrados por este cliente.</span>
         </div>
         <div class="cloud-focus-actions">
           <a href="<?= admin_url('client-view.php?id=' . $selectedClientId) ?>" class="button button--ghost">Ficha del cliente</a>
@@ -140,7 +140,7 @@ if ($schemaReady) {
       <div class="ops-card">
         <span class="ops-card-label">Online</span>
         <strong><?= $online ?></strong>
-        <span>Vistas en los ultimos 10 min</span>
+        <span>Vistas en los últimos 10 min</span>
       </div>
       <div class="ops-card <?= $offline > 0 ? 'ops-card--warn' : '' ?>">
         <span class="ops-card-label">Sin contacto</span>
@@ -186,7 +186,7 @@ if ($schemaReady) {
 
       <div class="cloud-client-list">
         <?php if (!$cloudClients): ?>
-          <div class="empty-panel">Todavia no hay clientes con cloud, sucursales o instalaciones sincronizadas.</div>
+          <div class="empty-panel">Todavía no hay clientes con cloud, sucursales o instalaciones sincronizadas.</div>
         <?php else: ?>
           <?php foreach ($cloudClients as $cloudClient): ?>
             <?php
@@ -228,7 +228,7 @@ if ($schemaReady) {
 
       <div class="cloud-branch-list">
         <?php if (!$clientBranches): ?>
-          <div class="empty-panel">Este cliente todavia no tiene sucursales sincronizadas.</div>
+          <div class="empty-panel">Este cliente todavía no tiene sucursales sincronizadas.</div>
         <?php else: ?>
           <?php foreach ($clientBranches as $branch): ?>
             <?php $branchOnline = (int) ($branch['online_count'] ?? 0); ?>
@@ -291,7 +291,7 @@ if ($schemaReady) {
           </div>
           <?php $payments24h = $salesOverview['payments_24h'] ?? []; ?>
           <?php if (empty($payments24h)): ?>
-            <div class="empty-panel">Todavia no hay ventas sincronizadas en las ultimas 24 hs.</div>
+            <div class="empty-panel">Todavía no hay ventas sincronizadas en las últimas 24 hs.</div>
           <?php else: ?>
             <div class="cloud-payment-list">
               <?php foreach ($payments24h as $paymentName => $paymentStats): ?>
@@ -313,7 +313,7 @@ if ($schemaReady) {
             </div>
           </div>
           <?php if (!$recentSales): ?>
-            <div class="empty-panel">Sin ventas recibidas todavia.</div>
+            <div class="empty-panel">Sin ventas recibidas todavía.</div>
           <?php else: ?>
             <div class="cloud-sales-list">
               <?php foreach ($recentSales as $sale): ?>
@@ -356,7 +356,7 @@ if ($schemaReady) {
             <tr>
               <th>Cliente</th>
               <th>Sucursal</th>
-              <th>Instalacion</th>
+              <th>Instalación</th>
               <th>Licencia</th>
               <th>Plan</th>
               <th>Version</th>
@@ -366,7 +366,7 @@ if ($schemaReady) {
           </thead>
           <tbody>
             <?php if (!$installations): ?>
-              <tr class="empty-row"><td colspan="8">Todavia no hay instalaciones sincronizadas.</td></tr>
+              <tr class="empty-row"><td colspan="8">Todavía no hay instalaciones sincronizadas.</td></tr>
             <?php else: ?>
               <?php foreach ($installations as $row): ?>
                 <?php
@@ -382,7 +382,7 @@ if ($schemaReady) {
                     </a>
                   </td>
                   <td data-label="Sucursal"><?= e($row['branch_name'] ?: 'Sin sucursal') ?></td>
-                  <td data-label="Instalacion" class="td-mono td-mono--compact"><?= e($row['installation_uid']) ?></td>
+                  <td data-label="Instalación" class="td-mono td-mono--compact"><?= e($row['installation_uid']) ?></td>
                   <td data-label="Licencia" class="td-mono td-mono--compact"><?= e($row['license_key']) ?></td>
                   <td data-label="Plan">
                     <?php if (admin_license_plan_cloud_enabled($row)): ?>
@@ -425,7 +425,7 @@ if ($schemaReady) {
           </thead>
           <tbody>
             <?php if (!$events): ?>
-              <tr class="empty-row"><td colspan="5">Sin eventos recibidos todavia.</td></tr>
+              <tr class="empty-row"><td colspan="5">Sin eventos recibidos todavía.</td></tr>
             <?php else: ?>
               <?php foreach ($events as $event): ?>
                 <tr>

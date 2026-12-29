@@ -101,19 +101,26 @@ if (!function_exists('paginate')) {
 }
 
 // ---- Alertas para badge de notificaciones ----
-$__expiring_soon = (int)$pdo->query("
-    SELECT COUNT(*) FROM licenses
-    WHERE expires_at BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY)
-      AND status NOT IN ('vencida','suspendida')
-")->fetchColumn();
+$__expiring_soon = 0;
+$__expired = 0;
+try {
+    $__expiring_soon = (int)$pdo->query("
+        SELECT COUNT(*) FROM licenses
+        WHERE expires_at BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY)
+          AND status NOT IN ('vencida','suspendida')
+    ")->fetchColumn();
 
-$__expired = (int)$pdo->query("
-    SELECT COUNT(*) FROM licenses
-    WHERE expires_at < CURDATE()
-      AND status NOT IN ('suspendida')
-")->fetchColumn();
+    $__expired = (int)$pdo->query("
+        SELECT COUNT(*) FROM licenses
+        WHERE expires_at < CURDATE()
+          AND status NOT IN ('suspendida')
+    ")->fetchColumn();
+} catch (Throwable $e) {
+    error_log('[FLUS Admin] header alerts: ' . $e->getMessage());
+}
 
 $__total_alerts = $__expiring_soon + $__expired;
+$__needs_chartjs = in_array($active_menu, ['dashboard', 'analytics', 'clients'], true) || !empty($load_chartjs);
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -123,7 +130,9 @@ $__total_alerts = $__expiring_soon + $__expired;
   <title><?= e($page_title ?? 'Panel Admin') ?> — FLUS Admin</title>
   <link rel="icon" type="image/png" href="<?= e(admin_public_asset_url('img/favicon.png')) ?>">
   <link rel="stylesheet" href="<?= admin_url('assets/css/admin.css?v=' . (is_file(__DIR__ . '/../assets/css/admin.css') ? filemtime(__DIR__ . '/../assets/css/admin.css') : time())) ?>">
+  <?php if ($__needs_chartjs): ?>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <?php endif; ?>
 </head>
 <body>
 
@@ -135,7 +144,7 @@ $__total_alerts = $__expiring_soon + $__expired;
   <aside class="sidebar" id="adminSidebar">
     <div class="sidebar-brand">
       <span class="brand-logo">
-        <img src="../assets/img/flus-mark.webp" alt="" aria-hidden="true">
+        <img src="<?= e(admin_public_asset_url('img/flus-mark.webp')) ?>" alt="" aria-hidden="true">
       </span>
       <div>
         <span class="brand-name">FLUS <em>Admin</em></span>
@@ -206,7 +215,10 @@ $__total_alerts = $__expiring_soon + $__expired;
           <span class="user-name"><?= e($__user['full_name'] ?? $__user['username'] ?? '') ?></span>
         </div>
       </div>
-      <a href="<?= admin_url('logout.php') ?>" class="btn-logout" title="Cerrar sesión">⏻ Salir</a>
+      <form method="post" action="<?= e(admin_url('logout.php')) ?>" class="logout-form">
+        <?= csrf_input() ?>
+        <button type="submit" class="btn-logout" title="Cerrar sesión">⏻ Salir</button>
+      </form>
     </div>
   </aside>
 

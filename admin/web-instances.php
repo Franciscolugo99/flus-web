@@ -40,7 +40,7 @@ try {
     $stmt->execute($params);
     $instances = $stmt->fetchAll();
 } catch (Throwable $e) {
-    $error = admin_public_error($e, 'No se pudieron cargar las instancias web. Ejecuta primero la migracion web_instances.sql.');
+    $error = admin_public_error($e, 'No se pudieron cargar las instancias web. Ejecutá primero la migración web_instances.sql.');
 }
 
 require __DIR__ . '/includes/layout-header.php';
@@ -85,7 +85,7 @@ require __DIR__ . '/includes/layout-header.php';
     </thead>
     <tbody>
       <?php if (!$instances): ?>
-        <tr><td colspan="7" class="empty-state">Todavia no hay instancias FLUS Web registradas.</td></tr>
+        <tr><td colspan="7" class="empty-state">Todavía no hay instancias FLUS Web registradas.</td></tr>
       <?php else: ?>
         <?php foreach ($instances as $instance): ?>
           <?php $clientName = (string) ($instance['trade_name'] ?: $instance['legal_name']); ?>

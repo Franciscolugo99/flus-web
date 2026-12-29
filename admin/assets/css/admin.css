@@ -180,9 +180,14 @@ a:hover { color: var(--accent-dim); }
 }
 .user-info { min-width: 0; }
 .user-name { font-size: .8rem; color: var(--text-primary); display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 130px; }
+.logout-form { margin: 0; display: inline-flex; }
 .btn-logout {
   font-size: .72rem;
+  font-family: inherit;
   color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
   padding: 4px 8px;
   border-radius: var(--radius-sm);
   white-space: nowrap;
@@ -3953,6 +3958,11 @@ button.button--danger:hover {
   text-align: center;
 }
 
+td.empty-state {
+  display: table-cell;
+  vertical-align: middle;
+}
+
 .list-plain {
   list-style: none;
   display: grid;
@@ -4104,7 +4114,7 @@ button.button--danger:hover {
   .admin-license-head { flex-direction: column; }
   .admin-license-head .button { width: 100%; }
   .license-search--panel { align-items: stretch; flex-direction: column; }
-  .license-search--panel label { min-width: 0; width: 100%; }
+  .license-search--panel label { flex: 0 0 auto; min-width: 0; width: 100%; }
   .license-search--panel .button { width: 100%; }
   .license-status-form { grid-template-columns: 1fr; }
   .license-actions { min-width: 260px; width: 100%; }

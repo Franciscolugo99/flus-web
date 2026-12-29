@@ -21,9 +21,16 @@ if (!function_exists('admin_db')) {
             }
         }
 
+        $host = (string) $db['host'];
+        $portPart = '';
+        if (!empty($db['port']) && stripos($host, 'port=') === false) {
+            $portPart = sprintf(';port=%d', (int) $db['port']);
+        }
+
         $dsn = sprintf(
-            'mysql:host=%s;dbname=%s;charset=%s',
-            $db['host'],
+            'mysql:host=%s%s;dbname=%s;charset=%s',
+            $host,
+            $portPart,
             $db['name'],
             $db['charset'] ?? 'utf8mb4'
         );

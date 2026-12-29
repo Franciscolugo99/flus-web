@@ -87,7 +87,8 @@ if (request_is_post()) {
     <title>Ingreso · <?= e(admin_config('app_name', 'FLUS Admin')) ?></title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex,nofollow">
-    <link rel="stylesheet" href="<?= e(admin_url('assets/css/admin.css')) ?>">
+    <link rel="icon" type="image/png" href="<?= e(admin_public_asset_url('img/favicon.png')) ?>">
+    <link rel="stylesheet" href="<?= e(admin_url('assets/css/admin.css?v=' . (is_file(__DIR__ . '/assets/css/admin.css') ? filemtime(__DIR__ . '/assets/css/admin.css') : time()))) ?>">
 </head>
 <body class="login-page">
     <section class="login-card">
@@ -97,6 +98,10 @@ if (request_is_post()) {
 
         <?php if ($error): ?>
             <div class="alert alert--error"><?= e($error) ?></div>
+        <?php endif; ?>
+
+        <?php if (($_GET['logged_out'] ?? '') === '1'): ?>
+            <div class="alert alert--success">Sesión cerrada correctamente.</div>
         <?php endif; ?>
 
         <?php if ($flash = get_flash()): ?>

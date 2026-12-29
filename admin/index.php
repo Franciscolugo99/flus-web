@@ -21,9 +21,8 @@ $year_revenue      = (float)$pdo->query("SELECT COALESCE(SUM(amount),0) FROM pay
 $revenue_trend     = $prev_revenue > 0 ? (($month_revenue - $prev_revenue) / $prev_revenue) * 100 : 0;
 
 $chart_months = [];
-for ($i = 5; $i >= 0; $i--) {
-    $m = date('Y-m', strtotime("-$i months"));
-    $chart_months[$m] = ['label' => date('M Y', strtotime("-$i months")), 'revenue' => 0.0, 'clients' => 0];
+foreach (admin_recent_months(6) as $m => $dt) {
+    $chart_months[$m] = ['label' => $dt->format('M Y'), 'revenue' => 0.0, 'clients' => 0];
 }
 foreach ($pdo->query("SELECT DATE_FORMAT(paid_at,'%Y-%m') m, COALESCE(SUM(amount),0) t FROM payments WHERE paid_at >= DATE_SUB(CURDATE(), INTERVAL 6 MONTH) GROUP BY m")->fetchAll() as $r) {
     if (isset($chart_months[$r['m']])) $chart_months[$r['m']]['revenue'] = (float)$r['t'];

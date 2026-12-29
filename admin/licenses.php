@@ -334,7 +334,7 @@ require __DIR__ . '/includes/layout-header.php';
             <h1>Control de licencias FLUS</h1>
             <p>
                 <?= $clientId > 0 ? 'Licencias del cliente seleccionado.' : 'Estado cloud, vencimientos y acciones administrativas.' ?>
-                Sincroniza cada <?= e((string) $cloudIntervalMinutes) ?> min cuando la instalacion esta online.
+                Sincroniza cada <?= e((string) $cloudIntervalMinutes) ?> min cuando la instalación está online.
             </p>
         </div>
         <a class="button" href="<?= e(admin_url('license-edit.php' . ($clientId ? '?client_id=' . $clientId : ''))) ?>">Nueva licencia</a>
@@ -369,7 +369,7 @@ require __DIR__ . '/includes/layout-header.php';
         <a class="ops-card ops-card--warn <?= $filter === 'expiring' ? 'is-active' : '' ?>" href="<?= e($licenseFilterUrl('expiring')) ?>">
             <span class="ops-card__label">Por vencer</span>
             <strong><?= e((string) $summary['expiring']) ?></strong>
-            <span>Dentro de 15 dias</span>
+            <span>Dentro de 15 días</span>
         </a>
         <a class="ops-card ops-card--danger <?= $filter === 'expired' ? 'is-active' : '' ?>" href="<?= e($licenseFilterUrl('expired')) ?>">
             <span class="ops-card__label">Vencidas</span>
@@ -384,7 +384,7 @@ require __DIR__ . '/includes/layout-header.php';
         <a class="ops-card ops-card--info <?= $filter === 'perpetual' ? 'is-active' : '' ?>" href="<?= e($licenseFilterUrl('perpetual')) ?>">
             <span class="ops-card__label">Perpetuas</span>
             <strong><?= e((string) $summary['perpetual']) ?></strong>
-            <span>Sin corte automatico</span>
+            <span>Sin corte automático</span>
         </a>
     </div>
 
@@ -392,7 +392,7 @@ require __DIR__ . '/includes/layout-header.php';
         <div class="alert alert--error"><?= e($error) ?></div>
     <?php elseif (!$licenses): ?>
         <div class="empty-state">
-            <?= ($q !== '' || $filter !== 'all') ? 'No hay licencias para la busqueda o filtro seleccionado.' : 'No hay licencias registradas todavia.' ?>
+            <?= ($q !== '' || $filter !== 'all') ? 'No hay licencias para la búsqueda o filtro seleccionado.' : 'No hay licencias registradas todavía.' ?>
         </div>
     <?php else: ?>
     <div class="table-wrap table-wrap--mobile-cards licenses-table admin-license-table">
@@ -405,7 +405,7 @@ require __DIR__ . '/includes/layout-header.php';
                     <th>Vence</th>
                     <th>Estado</th>
                     <th>Cloud</th>
-                    <th>Ultimo cambio</th>
+                    <th>Último cambio</th>
                     <th>Acciones</th>
                 </tr>
             </thead>
@@ -444,13 +444,13 @@ require __DIR__ . '/includes/layout-header.php';
                             <?= e(format_date($license['expires_at'])) ?><br>
                             <span class="meta">
                                 <?php if ($daysLeft === null): ?>
-                                    Sin calculo
+                                    Sin cálculo
                                 <?php elseif ($daysLeft < 0): ?>
-                                    <?= e((string) abs($daysLeft)) ?> dias vencida
+                                    <?= e((string) abs($daysLeft)) ?> días vencida
                                 <?php elseif ($daysLeft === 0): ?>
                                     Vence hoy
                                 <?php else: ?>
-                                    Faltan <?= e((string) $daysLeft) ?> dias
+                                    Faltan <?= e((string) $daysLeft) ?> días
                                 <?php endif; ?>
                             </span>
                         </td>
@@ -464,7 +464,7 @@ require __DIR__ . '/includes/layout-header.php';
                                 <span class="meta"><?= e(admin_cloud_status_message($cloudStatus) ?: 'Operacion habilitada') ?></span>
                             <?php endif; ?>
                         </td>
-                        <td data-label="Ultimo cambio">
+                        <td data-label="Último cambio">
                             <?= e(format_datetime($license['last_event_at'] ?? null)) ?><br>
                             <span class="meta"><?= e($license['last_event_reason'] ?: 'Sin auditoria reciente') ?></span>
                         </td>
@@ -494,14 +494,14 @@ require __DIR__ . '/includes/layout-header.php';
                                             <option value="Revision administrativa">Revision administrativa</option>
                                         </select>
                                         <input type="text" name="reason_note" placeholder="Nota opcional">
-                                        <button type="submit" class="button button--danger" data-confirm="Suspender esta licencia? FLUS quedara limitado cuando sincronice.">Suspender</button>
+                                        <button type="submit" class="button button--danger" data-confirm="¿Suspender esta licencia? FLUS quedará limitado cuando sincronice.">Suspender</button>
                                     <?php endif; ?>
                                 </form>
                                 <form method="post" style="display:inline;">
                                     <?= csrf_input() ?>
                                     <input type="hidden" name="action" value="delete">
                                     <input type="hidden" name="id" value="<?= (int) $license['id'] ?>">
-                                    <button type="submit" class="button button--danger" data-confirm="Eliminar esta licencia?">Eliminar</button>
+                                    <button type="submit" class="button button--danger" data-confirm="¿Eliminar esta licencia?">Eliminar</button>
                                 </form>
                             </div>
                         </td>

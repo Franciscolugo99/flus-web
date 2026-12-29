@@ -2,9 +2,11 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../includes/bootstrap.php';
+require_once __DIR__ . '/../../includes/security.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
+header('Cache-Control: no-store');
 
 function cloud_license_json_response(int $statusCode, array $body): void
 {
@@ -20,17 +22,30 @@ if (strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
 
 $licenseConfig = admin_config('license', []);
 $expectedToken = trim((string) ($licenseConfig['cloud_api_token'] ?? ''));
-if ($expectedToken !== '') {
-    $authorization = trim((string) ($_SERVER['HTTP_AUTHORIZATION'] ?? ''));
-    $headerToken = trim((string) ($_SERVER['HTTP_X_FLUS_CLOUD_TOKEN'] ?? ''));
-    $bearerToken = '';
-    if (preg_match('/^Bearer\s+(.+)$/i', $authorization, $matches) === 1) {
-        $bearerToken = trim((string) $matches[1]);
-    }
+if ($expectedToken === '') {
+    cloud_license_json_response(503, ['ok' => false, 'error' => 'CLOUD_TOKEN_NOT_CONFIGURED']);
+}
 
-    if (!hash_equals($expectedToken, $bearerToken) && !hash_equals($expectedToken, $headerToken)) {
-        cloud_license_json_response(401, ['ok' => false, 'error' => 'UNAUTHORIZED']);
+$authorization = trim((string) ($_SERVER['HTTP_AUTHORIZATION'] ?? ''));
+$headerToken = trim((string) ($_SERVER['HTTP_X_FLUS_CLOUD_TOKEN'] ?? ''));
+$bearerToken = '';
+if (preg_match('/^Bearer\s+(.+)$/i', $authorization, $matches) === 1) {
+    $bearerToken = trim((string) $matches[1]);
+}
+
+if (!hash_equals($expectedToken, $bearerToken) && !hash_equals($expectedToken, $headerToken)) {
+    cloud_license_json_response(401, ['ok' => false, 'error' => 'UNAUTHORIZED']);
+}
+
+try {
+    $ipLimit = security_rate_limit('cloud_license_check_ip', security_client_ip(), 60, 60);
+    if (!$ipLimit['allowed']) {
+        header('Retry-After: ' . $ipLimit['retry_after']);
+        cloud_license_json_response(429, ['ok' => false, 'error' => 'RATE_LIMITED']);
     }
+} catch (Throwable $e) {
+    error_log('[FLUS Admin] cloud license rate limit: ' . $e->getMessage());
+    cloud_license_json_response(503, ['ok' => false, 'error' => 'RATE_LIMIT_UNAVAILABLE']);
 }
 
 $rawBody = file_get_contents('php://input');
