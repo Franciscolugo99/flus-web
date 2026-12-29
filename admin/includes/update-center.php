@@ -1,0 +1,595 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * admin/includes/update-center.php — Núcleo de FLUS Update Center en FLUS Admin.
+ * Incluye verificación RSA-3072 (`flus-signed/2`), autenticación HMAC-SHA256 + nonce
+ * individual por instalación, gestión de canales y promociones inmutables, matriz de
+ * compatibilidad, revocación y orquestación piloto-primero / pausa automática ante error.
+ */
+
+if (!function_exists('admin_uc_channels')) {
+    function admin_uc_channels(): array
+    {
+        return ['dev', 'lab', 'beta', 'pilot', 'stable'];
+    }
+
+    function admin_uc_channel_labels(): array
+    {
+        return [
+            'dev' => 'Desarrollo',
+            'lab' => 'LAB',
+            'beta' => 'Beta',
+            'pilot' => 'Piloto',
+            'stable' => 'Estable',
+        ];
+    }
+
+    function admin_uc_channel_allows(string $releaseChannel, string $instChannel): bool
+    {
+        $rank = ['dev' => 0, 'lab' => 1, 'beta' => 2, 'pilot' => 3, 'stable' => 4];
+        if (!isset($rank[$releaseChannel], $rank[$instChannel])) {
+            return false;
+        }
+        return $rank[$releaseChannel] >= $rank[$instChannel];
+    }
+
+    function admin_uc_packages_dir(): string
+    {
+        $cfg = (array) admin_config('update_center', []);
+        $custom = trim((string) ($cfg['packages_dir'] ?? ''));
+        $dir = $custom !== '' ? $custom : (dirname(__DIR__) . '/storage/uc_packages');
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0700, true);
+        }
+        return $dir;
+    }
+
+    function admin_uc_ensure_schema(PDO $pdo): bool
+    {
+        static $ready = false;
+        if ($ready) {
+            return true;
+        }
+        $sqlPath = dirname(__DIR__) . '/database/update_center.sql';
+        if (!is_file($sqlPath)) {
+            return false;
+        }
+        $sql = (string) file_get_contents($sqlPath);
+        foreach (explode(';', $sql) as $stmt) {
+            $t = trim($stmt);
+            if ($t === '') {
+                continue;
+            }
+            $pdo->exec($t);
+        }
+        $ready = true;
+        return true;
+    }
+
+    function admin_uc_canonical_sort(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+        if (array_is_list($value)) {
+            return array_map('admin_uc_canonical_sort', $value);
+        }
+        ksort($value, SORT_STRING);
+        foreach ($value as $k => $v) {
+            $value[$k] = admin_uc_canonical_sort($v);
+        }
+        return $value;
+    }
+
+    function admin_uc_canonical_json(mixed $value): string
+    {
+        return json_encode(
+            admin_uc_canonical_sort($value),
+            JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+        );
+    }
+
+    function admin_uc_verify_envelope(PDO $pdo, array $envelope, string $expectedKind = 'release'): array
+    {
+        if (($envelope['format'] ?? '') !== 'flus-signed/2'
+            || ($envelope['kind'] ?? '') !== $expectedKind
+            || ($envelope['alg'] ?? '') !== 'RSA-SHA256') {
+            throw new RuntimeException('Formato o algoritmo de firma inválido.');
+        }
+        $kid = (string) ($envelope['kid'] ?? '');
+        if ($kid === '') {
+            throw new RuntimeException('El paquete no indica clave de firma (kid).');
+        }
+        $st = $pdo->prepare('SELECT * FROM uc_signing_keys WHERE kid = ? LIMIT 1');
+        $st->execute([$kid]);
+        $keyRow = $st->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($keyRow)) {
+            throw new RuntimeException("Clave de firma desconocida: {$kid}.");
+        }
+        if (!in_array((string) $keyRow['status'], ['active', 'verify_only'], true)) {
+            throw new RuntimeException("Clave de firma revocada o inactiva: {$kid}.");
+        }
+        $pub = openssl_pkey_get_public((string) $keyRow['public_pem']);
+        if ($pub === false) {
+            throw new RuntimeException('Clave pública inválida en el servidor.');
+        }
+        $details = openssl_pkey_get_details($pub);
+        if (!is_array($details) || ($details['type'] ?? -1) !== OPENSSL_KEYTYPE_RSA || (int) ($details['bits'] ?? 0) < 3072) {
+            throw new RuntimeException('La clave pública debe ser RSA >= 3072 bits.');
+        }
+        $payloadBytes = base64_decode((string) ($envelope['payload_b64'] ?? ''), true);
+        $sigBytes = base64_decode((string) ($envelope['sig_b64'] ?? ''), true);
+        if (!is_string($payloadBytes) || $payloadBytes === '' || !is_string($sigBytes) || $sigBytes === '') {
+            throw new RuntimeException('Codificación de firma inválida.');
+        }
+        $msg = "FLUS-UPDATE/2/{$expectedKind}\n" . $payloadBytes;
+        if (openssl_verify($msg, $sigBytes, $pub, OPENSSL_ALGO_SHA256) !== 1) {
+            throw new RuntimeException('Firma digital RSA-3072 inválida o paquete alterado.');
+        }
+        $payload = json_decode($payloadBytes, true);
+        if (!is_array($payload) || admin_uc_canonical_json($payload) !== $payloadBytes) {
+            throw new RuntimeException('Payload firmado no canónico.');
+        }
+        return ['kid' => $kid, 'payload' => $payload];
+    }
+
+    function admin_uc_hmac_request(string $secret, string $method, string $path, int $timestamp, string $nonce, string $body): string
+    {
+        $stringToSign = strtoupper($method) . "\n" . $path . "\n" . $timestamp . "\n" . $nonce . "\n" . hash('sha256', $body);
+        return hash_hmac('sha256', $stringToSign, $secret);
+    }
+
+    function admin_uc_register_key(PDO $pdo, string $kid, string $publicPem, string $notes = ''): void
+    {
+        admin_uc_ensure_schema($pdo);
+        $pub = openssl_pkey_get_public($publicPem);
+        if ($pub === false) {
+            throw new RuntimeException('La clave pública PEM no es válida.');
+        }
+        $details = openssl_pkey_get_details($pub);
+        $bits = (int) ($details['bits'] ?? 0);
+        if (!is_array($details) || ($details['type'] ?? -1) !== OPENSSL_KEYTYPE_RSA || $bits < 3072) {
+            throw new RuntimeException('Solo se aceptan claves RSA de >= 3072 bits.');
+        }
+        $st = $pdo->prepare(
+            'INSERT INTO uc_signing_keys (kid, public_pem, key_bits, status, notes)
+             VALUES (?, ?, ?, \'active\', ?)
+             ON DUPLICATE KEY UPDATE public_pem = VALUES(public_pem), key_bits = VALUES(key_bits), notes = VALUES(notes)'
+        );
+        $st->execute([$kid, $publicPem, $bits, $notes]);
+    }
+
+    function admin_uc_register_package(PDO $pdo, string $zipPath, string $actor = 'admin'): array
+    {
+        admin_uc_ensure_schema($pdo);
+        if (!is_file($zipPath)) {
+            throw new RuntimeException('El archivo ZIP no existe.');
+        }
+        $zip = new ZipArchive();
+        if ($zip->open($zipPath, ZipArchive::CHECKCONS) !== true) {
+            throw new RuntimeException('El archivo ZIP está dañado o incompleto.');
+        }
+        try {
+            $rawRel = $zip->getFromName('RELEASE.json');
+            if (!is_string($rawRel) || $rawRel === '') {
+                throw new RuntimeException('Falta RELEASE.json firmado dentro del paquete.');
+            }
+            $envelope = json_decode($rawRel, true);
+            if (!is_array($envelope)) {
+                throw new RuntimeException('RELEASE.json no es JSON válido.');
+            }
+            $ver = admin_uc_verify_envelope($pdo, $envelope, 'release');
+            $m = $ver['payload'];
+            if (($m['format'] ?? '') !== 'flus-update-package/2') {
+                throw new RuntimeException('Formato de paquete no soportado.');
+            }
+
+            // Verificar hashes de archivos declarados dentro del ZIP
+            $filesMap = (array) ($m['files'] ?? []);
+            foreach ($filesMap as $rel => $fMeta) {
+                $content = $zip->getFromName('payload/' . $rel);
+                if (!is_string($content)) {
+                    throw new RuntimeException("Falta payload/{$rel} en el ZIP.");
+                }
+                if (strlen($content) !== (int) ($fMeta['bytes'] ?? -1)
+                    || !hash_equals(strtolower((string) ($fMeta['sha256'] ?? '')), hash('sha256', $content))) {
+                    throw new RuntimeException("Integridad inválida en payload/{$rel}.");
+                }
+            }
+            $migs = (array) ($m['migrations'] ?? []);
+            foreach ($migs as $mm) {
+                $mf = (string) ($mm['file'] ?? '');
+                $mc = $zip->getFromName('migrations/' . $mf);
+                if (!is_string($mc) || strlen($mc) !== (int) ($mm['bytes'] ?? -1)
+                    || !hash_equals(strtolower((string) ($mm['sha256'] ?? '')), hash('sha256', $mc))) {
+                    throw new RuntimeException("Integridad inválida en migrations/{$mf}.");
+                }
+            }
+        } finally {
+            $zip->close();
+        }
+
+        $releaseId = (string) $m['release_id'];
+        $zipSha = (string) hash_file('sha256', $zipPath);
+        $zipBytes = (int) filesize($zipPath);
+        $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $releaseId) . '.zip';
+        $destZip = admin_uc_packages_dir() . '/' . $safeName;
+        if (realpath($zipPath) !== realpath($destZip)) {
+            if (!@copy($zipPath, $destZip)) {
+                throw new RuntimeException('No se pudo almacenar el paquete en el repositorio privado.');
+            }
+            @chmod($destZip, 0600);
+        }
+
+        $initChannel = (string) $m['channel'];
+        $st = $pdo->prepare(
+            'INSERT INTO uc_releases (
+                release_id, version, engine_version, package_type, update_strategy,
+                initial_channel, active_channels_json, modalities_json, source_sha, base_ref,
+                min_from_version, php_min, mariadb_min, allow_open_cash, release_notes,
+                kid, zip_filename, zip_sha256, zip_bytes, files_count, migrations_count,
+                manifest_envelope_json, status, published_by
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'published\', ?
+            ) ON DUPLICATE KEY UPDATE
+                release_notes = VALUES(release_notes)'
+        );
+        $st->execute([
+            $releaseId,
+            (string) $m['version'],
+            (string) ($m['engine_version'] ?? '4.2.11'),
+            (string) ($m['package_type'] ?? 'incremental'),
+            (string) ($m['update_strategy'] ?? 'A_FILES_ONLY'),
+            $initChannel,
+            json_encode([$initChannel], JSON_UNESCAPED_UNICODE),
+            json_encode(array_values((array) ($m['modalities'] ?? ['web'])), JSON_UNESCAPED_UNICODE),
+            (string) ($m['source_sha'] ?? ''),
+            $m['base_ref'] ?? null,
+            $m['min_from_version'] ?? null,
+            (string) ($m['requirements']['php_min'] ?? '8.2.0'),
+            (string) ($m['requirements']['mariadb_min'] ?? '10.4.0'),
+            !empty($m['allow_open_cash']) ? 1 : 0,
+            (string) ($m['release_notes'] ?? ''),
+            $ver['kid'],
+            $safeName,
+            $zipSha,
+            $zipBytes,
+            count($filesMap),
+            count($migs),
+            json_encode($envelope, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            $actor,
+        ]);
+
+        return ['ok' => true, 'release_id' => $releaseId, 'version' => (string) $m['version'], 'zip_sha256' => $zipSha, 'channel' => $initChannel];
+    }
+
+    function admin_uc_promote_release(PDO $pdo, string $releaseId, string $toChannel, string $actor = 'admin', string $notes = ''): array
+    {
+        if (!in_array($toChannel, admin_uc_channels(), true)) {
+            throw new RuntimeException('Canal destino inválido.');
+        }
+        $st = $pdo->prepare('SELECT * FROM uc_releases WHERE release_id = ? LIMIT 1');
+        $st->execute([$releaseId]);
+        $rel = $st->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($rel)) {
+            throw new RuntimeException('Versión no encontrada.');
+        }
+        if ($rel['status'] === 'revoked') {
+            throw new RuntimeException('No se puede promover una versión revocada.');
+        }
+        $channels = json_decode((string) $rel['active_channels_json'], true);
+        if (!is_array($channels)) {
+            $channels = [(string) $rel['initial_channel']];
+        }
+        if (!in_array($toChannel, $channels, true)) {
+            $channels[] = $toChannel;
+        }
+        $pdo->prepare('UPDATE uc_releases SET active_channels_json = ? WHERE release_id = ?')
+            ->execute([json_encode(array_values(array_unique($channels))), $releaseId]);
+        $pdo->prepare(
+            'INSERT INTO uc_channel_promotions (release_id, from_channel, to_channel, zip_sha256, source_sha, promoted_by, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )->execute([
+            $releaseId,
+            (string) $rel['initial_channel'],
+            $toChannel,
+            (string) $rel['zip_sha256'],
+            (string) $rel['source_sha'],
+            $actor,
+            $notes,
+        ]);
+        return ['ok' => true, 'release_id' => $releaseId, 'active_channels' => $channels, 'zip_sha256' => $rel['zip_sha256']];
+    }
+
+    function admin_uc_revoke_release(PDO $pdo, string $releaseId, string $reason, string $actor = 'admin'): array
+    {
+        $pdo->prepare("UPDATE uc_releases SET status = 'revoked', revoked_reason = ?, revoked_at = NOW() WHERE release_id = ?")
+            ->execute([$reason !== '' ? $reason : 'Revocada por administración', $releaseId]);
+        // Cancelar automáticamente todos los jobs pendientes o en espera de esta versión
+        $st = $pdo->prepare(
+            "UPDATE uc_jobs SET state = 'cancelled', error_code = 'RELEASE_REVOKED', error_message = ?, completed_at = NOW()
+             WHERE release_id = ? AND state IN ('pending','waiting_schedule','waiting_cash_close')"
+        );
+        $st->execute(['Versión revocada por ' . $actor, $releaseId]);
+        $pdo->prepare("UPDATE uc_rollouts SET status = 'paused', paused_reason = 'RELEASE_REVOKED' WHERE release_id = ? AND status = 'active'")
+            ->execute([$releaseId]);
+        return ['ok' => true, 'release_id' => $releaseId, 'cancelled_jobs' => $st->rowCount()];
+    }
+
+    function admin_uc_evaluate_compatibility(array $inst, array $rel): array
+    {
+        $reasons = [];
+        if (($rel['status'] ?? '') !== 'published') {
+            $reasons[] = 'Versión no publicada o revocada';
+        }
+        $activeChannels = json_decode((string) ($rel['active_channels_json'] ?? '[]'), true) ?: [];
+        $instChan = (string) ($inst['channel'] ?? 'stable');
+        $channelOk = false;
+        foreach ($activeChannels as $rc) {
+            if (admin_uc_channel_allows((string) $rc, $instChan)) {
+                $channelOk = true;
+                break;
+            }
+        }
+        if (!$channelOk) {
+            $reasons[] = "Canal '{$instChan}' no autorizado para esta versión";
+        }
+        $mods = json_decode((string) ($rel['modalities_json'] ?? '[]'), true) ?: [];
+        if (!in_array((string) ($inst['modality'] ?? 'web'), $mods, true)) {
+            $reasons[] = 'Modalidad incompatible';
+        }
+        $phpVer = (string) ($inst['php_version'] ?? '');
+        if ($phpVer !== '' && version_compare($phpVer, (string) ($rel['php_min'] ?? '8.2.0'), '<')) {
+            $reasons[] = "PHP insuficiente ({$phpVer} < {$rel['php_min']})";
+        }
+        $mdb = (string) ($inst['mariadb_version'] ?? '');
+        if ($mdb !== '' && preg_match('/^(\d+\.\d+\.\d+)/', $mdb, $mm) === 1) {
+            if (version_compare($mm[1], (string) ($rel['mariadb_min'] ?? '10.4.0'), '<')) {
+                $reasons[] = "MariaDB insuficiente ({$mm[1]} < {$rel['mariadb_min']})";
+            }
+        }
+        if (($inst['schema_provenance'] ?? '') === 'PARTIAL_DATA_MIGRATION_IN_PROGRESS') {
+            $reasons[] = 'Migración previa interrumpida';
+        }
+        $isLegacy = (($inst['schema_provenance'] ?? '') === 'UNTRACKED_NON_EMPTY_SCHEMA');
+        if ($isLegacy && ($rel['update_strategy'] ?? '') !== 'D_LEGACY_UNTRACKED') {
+            $reasons[] = 'Requiere migración Tipo D (instalación antigua sin historial)';
+        }
+        return [
+            'compatible' => $reasons === [],
+            'reasons' => $reasons,
+            'open_cash_warning' => ((int) ($inst['open_cash_sessions'] ?? 0) > 0),
+            'is_upgrade' => version_compare((string) ($rel['version'] ?? '0'), (string) ($inst['commercial_version'] ?? '0'), '>'),
+        ];
+    }
+
+    function admin_uc_provision_installation(
+        PDO $pdo,
+        string $installationUid,
+        string $businessLabel,
+        string $modality = 'web',
+        string $channel = 'lab',
+        bool $isPilot = false,
+        ?string $secretPlain = null
+    ): array {
+        admin_uc_ensure_schema($pdo);
+        $secret = ($secretPlain !== null && strlen($secretPlain) >= 24) ? $secretPlain : bin2hex(random_bytes(32));
+        $st = $pdo->prepare(
+            'INSERT INTO uc_installation_updates (installation_uid, business_label, modality, channel, install_secret, install_secret_encrypted, is_pilot)
+             VALUES (?, ?, ?, ?, ?, 0, ?)
+             ON DUPLICATE KEY UPDATE business_label = VALUES(business_label), modality = VALUES(modality), channel = VALUES(channel), is_pilot = VALUES(is_pilot)'
+        );
+        $st->execute([$installationUid, $businessLabel, $modality, $channel, $secret, $isPilot ? 1 : 0]);
+        return ['installation_uid' => $installationUid, 'install_secret' => $secret, 'channel' => $channel, 'modality' => $modality];
+    }
+
+    function admin_uc_create_job(
+        PDO $pdo,
+        string $installationUid,
+        string $releaseId,
+        string $scheduleMode = 'now',
+        ?string $scheduledFor = null,
+        string $actor = 'admin',
+        ?int $rolloutId = null,
+        bool $isPilotStep = false
+    ): array {
+        $stI = $pdo->prepare('SELECT * FROM uc_installation_updates WHERE installation_uid = ? LIMIT 1');
+        $stI->execute([$installationUid]);
+        $inst = $stI->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($inst)) {
+            throw new RuntimeException('Instalación no encontrada.');
+        }
+        $stR = $pdo->prepare('SELECT * FROM uc_releases WHERE release_id = ? LIMIT 1');
+        $stR->execute([$releaseId]);
+        $rel = $stR->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($rel)) {
+            throw new RuntimeException('Versión no encontrada.');
+        }
+        $compat = admin_uc_evaluate_compatibility($inst, $rel);
+        if (!$compat['compatible']) {
+            throw new RuntimeException('Instalación incompatible: ' . implode('; ', $compat['reasons']));
+        }
+
+        // Evitar jobs duplicados activos sobre la misma instalación
+        $stDup = $pdo->prepare(
+            "SELECT job_uid FROM uc_jobs WHERE installation_uid = ? AND state IN ('pending','waiting_schedule','waiting_cash_close','downloading','verifying','preparing','backing_up','maintenance','migrating','reconciling','activating','verifying_health','recovering') LIMIT 1"
+        );
+        $stDup->execute([$installationUid]);
+        $existingJob = $stDup->fetchColumn();
+        if ($existingJob !== false) {
+            throw new RuntimeException("Ya existe una actualización activa para este comercio ({$existingJob}).");
+        }
+
+        $jobUid = 'ucj_' . bin2hex(random_bytes(10));
+        $initState = ($scheduledFor !== null && $scheduledFor !== '') ? 'waiting_schedule' : 'pending';
+        $st = $pdo->prepare(
+            'INSERT INTO uc_jobs (
+                job_uid, rollout_id, installation_uid, release_id, target_version, from_version,
+                package_sha256, schedule_mode, scheduled_for, state, is_pilot_step, authorized_by
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        $st->execute([
+            $jobUid,
+            $rolloutId,
+            $installationUid,
+            $releaseId,
+            (string) $rel['version'],
+            $inst['commercial_version'] ?? null,
+            (string) $rel['zip_sha256'],
+            $scheduleMode,
+            ($scheduledFor !== null && $scheduledFor !== '') ? $scheduledFor : null,
+            $initState,
+            $isPilotStep ? 1 : 0,
+            $actor,
+        ]);
+        $pdo->prepare('INSERT INTO uc_job_events (job_uid, installation_uid, state, detail) VALUES (?, ?, ?, ?)')
+            ->execute([$jobUid, $installationUid, $initState, "Autorizada por {$actor} (modo={$scheduleMode})"]);
+        return ['ok' => true, 'job_uid' => $jobUid, 'state' => $initState];
+    }
+
+    function admin_uc_create_rollout(PDO $pdo, array $installationUids, string $releaseId, array $opts = [], string $actor = 'admin'): array
+    {
+        $stR = $pdo->prepare('SELECT * FROM uc_releases WHERE release_id = ? LIMIT 1');
+        $stR->execute([$releaseId]);
+        $rel = $stR->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($rel) || $rel['status'] !== 'published') {
+            throw new RuntimeException('La versión seleccionada no está publicada.');
+        }
+        $rolloutUid = 'ucr_' . bin2hex(random_bytes(8));
+        $maxConc = max(1, (int) ($opts['max_concurrency'] ?? 1));
+        $pilotFirst = !empty($opts['pilot_first']) ? 1 : 0;
+        $autoPause = array_key_exists('auto_pause_on_error', $opts) ? (!empty($opts['auto_pause_on_error']) ? 1 : 0) : 1;
+        $pdo->prepare(
+            'INSERT INTO uc_rollouts (rollout_uid, name, release_id, channel, max_concurrency, pilot_first, auto_pause_on_error, schedule_mode, scheduled_for, status, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, \'active\', ?)'
+        )->execute([
+            $rolloutUid,
+            (string) ($opts['name'] ?? "Distribución {$rel['version']}"),
+            $releaseId,
+            (string) ($opts['channel'] ?? $rel['initial_channel']),
+            $maxConc,
+            $pilotFirst,
+            $autoPause,
+            (string) ($opts['schedule_mode'] ?? 'now'),
+            !empty($opts['scheduled_for']) ? (string) $opts['scheduled_for'] : null,
+            $actor,
+        ]);
+        $rolloutId = (int) $pdo->lastInsertId();
+        $created = [];
+        $skipped = [];
+        foreach (array_values(array_unique($installationUids)) as $uid) {
+            try {
+                $stI = $pdo->prepare('SELECT is_pilot FROM uc_installation_updates WHERE installation_uid = ? LIMIT 1');
+                $stI->execute([$uid]);
+                $isPilot = ((int) $stI->fetchColumn() === 1);
+                $j = admin_uc_create_job(
+                    $pdo,
+                    $uid,
+                    $releaseId,
+                    (string) ($opts['schedule_mode'] ?? 'now'),
+                    !empty($opts['scheduled_for']) ? (string) $opts['scheduled_for'] : null,
+                    $actor,
+                    $rolloutId,
+                    $isPilot
+                );
+                $created[] = $j['job_uid'];
+            } catch (Throwable $e) {
+                $skipped[] = ['installation_uid' => $uid, 'reason' => $e->getMessage()];
+            }
+        }
+        return ['ok' => true, 'rollout_id' => $rolloutId, 'rollout_uid' => $rolloutUid, 'jobs_created' => $created, 'skipped' => $skipped];
+    }
+
+    function admin_uc_next_job_for_installation(PDO $pdo, string $installationUid): ?array
+    {
+        $st = $pdo->prepare(
+            "SELECT j.*, r.status AS release_status, ro.status AS rollout_status, ro.max_concurrency, ro.pilot_first
+             FROM uc_jobs j
+             INNER JOIN uc_releases r ON r.release_id = j.release_id
+             LEFT JOIN uc_rollouts ro ON ro.id = j.rollout_id
+             WHERE j.installation_uid = ?
+               AND j.state IN ('pending','waiting_schedule','waiting_cash_close')
+             ORDER BY j.id ASC
+             LIMIT 1"
+        );
+        $st->execute([$installationUid]);
+        $job = $st->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($job)) {
+            return null;
+        }
+        if ($job['release_status'] !== 'published') {
+            return null;
+        }
+        if ($job['rollout_status'] !== null && $job['rollout_status'] !== 'active') {
+            return null;
+        }
+        // Respetar límite de concurrencia y piloto primero cuando pertenece a un rollout
+        if (!empty($job['rollout_id'])) {
+            $rid = (int) $job['rollout_id'];
+            $maxC = max(1, (int) ($job['max_concurrency'] ?? 1));
+            $stAct = $pdo->prepare(
+                "SELECT COUNT(*) FROM uc_jobs WHERE rollout_id = ? AND state IN ('downloading','verifying','preparing','backing_up','maintenance','migrating','reconciling','activating','verifying_health','recovering')"
+            );
+            $stAct->execute([$rid]);
+            if ((int) $stAct->fetchColumn() >= $maxC) {
+                return null;
+            }
+            if ((int) ($job['pilot_first'] ?? 0) === 1 && (int) ($job['is_pilot_step'] ?? 0) === 0) {
+                $stPilot = $pdo->prepare(
+                    "SELECT COUNT(*) FROM uc_jobs WHERE rollout_id = ? AND is_pilot_step = 1 AND state <> 'completed'"
+                );
+                $stPilot->execute([$rid]);
+                if ((int) $stPilot->fetchColumn() > 0) {
+                    return null;
+                }
+            }
+        }
+        return [
+            'job_uid' => (string) $job['job_uid'],
+            'release_id' => (string) $job['release_id'],
+            'version' => (string) $job['target_version'],
+            'package_sha256' => (string) $job['package_sha256'],
+            'schedule_mode' => (string) $job['schedule_mode'],
+            'scheduled_for' => $job['scheduled_for'] ?? null,
+        ];
+    }
+
+    function admin_uc_verify_agent_request(PDO $pdo, string $method, string $signPath, string $rawBody): array
+    {
+        admin_uc_ensure_schema($pdo);
+        $instUid = trim((string) ($_SERVER['HTTP_X_FLUS_INSTALLATION'] ?? ''));
+        $tsStr = trim((string) ($_SERVER['HTTP_X_FLUS_TIMESTAMP'] ?? ''));
+        $nonce = trim((string) ($_SERVER['HTTP_X_FLUS_NONCE'] ?? ''));
+        $sig = strtolower(trim((string) ($_SERVER['HTTP_X_FLUS_SIGNATURE'] ?? '')));
+
+        if ($instUid === '' || $tsStr === '' || !ctype_digit($tsStr) || $nonce === '' || strlen($nonce) < 16 || $sig === '') {
+            return ['ok' => false, 'http' => 401, 'error' => 'MISSING_AUTH_HEADERS'];
+        }
+        $ts = (int) $tsStr;
+        if (abs(time() - $ts) > 300) {
+            return ['ok' => false, 'http' => 401, 'error' => 'TIMESTAMP_OUT_OF_WINDOW'];
+        }
+        $st = $pdo->prepare('SELECT * FROM uc_installation_updates WHERE installation_uid = ? LIMIT 1');
+        $st->execute([$instUid]);
+        $inst = $st->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($inst)) {
+            return ['ok' => false, 'http' => 401, 'error' => 'UNKNOWN_INSTALLATION'];
+        }
+        $secret = (string) $inst['install_secret'];
+        $expected = admin_uc_hmac_request($secret, $method, $signPath, $ts, $nonce, $rawBody);
+        if (!hash_equals($expected, $sig)) {
+            return ['ok' => false, 'http' => 401, 'error' => 'INVALID_HMAC_SIGNATURE'];
+        }
+        // Anti-replay: nonce único por instalación
+        try {
+            $pdo->prepare('INSERT INTO uc_api_nonces (installation_uid, nonce, request_ts) VALUES (?, ?, ?)')
+                ->execute([$instUid, $nonce, $ts]);
+        } catch (PDOException $e) {
+            return ['ok' => false, 'http' => 409, 'error' => 'REPLAY_NONCE_DETECTED'];
+        }
+        // Limpieza ligera de nonces viejos (> 1 hora)
+        $pdo->prepare('DELETE FROM uc_api_nonces WHERE request_ts < ?')->execute([time() - 3600]);
+        return ['ok' => true, 'installation' => $inst];
+    }
+}

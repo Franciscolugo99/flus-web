@@ -166,6 +166,10 @@ $__total_alerts = $__expiring_soon + $__expired;
          class="nav-item <?= ($active_menu ?? '') === 'web-instances' ? 'active' : '' ?>">
         <span class="nav-icon">▣</span> Instancias web
       </a>
+      <a href="<?= admin_url('updates.php') ?>"
+         class="nav-item <?= ($active_menu ?? '') === 'updates' ? 'active' : '' ?>">
+        <span class="nav-icon">↻</span> Actualizaciones
+      </a>
 
       <div class="nav-group-label">Reportes & Alertas</div>
 
