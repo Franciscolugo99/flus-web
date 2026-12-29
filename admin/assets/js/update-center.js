@@ -4,8 +4,18 @@
   const tabs = Array.from(document.querySelectorAll('[data-uc-tab]'));
   const panels = Array.from(document.querySelectorAll('[data-uc-panel]'));
   function activate(id) {
-    tabs.forEach((t) => t.classList.toggle('is-active', t.dataset.ucTab === id));
-    panels.forEach((p) => p.classList.toggle('is-active', p.dataset.ucPanel === id));
+    tabs.forEach((t) => {
+      if (t.dataset.ucTab === id) {
+        t.classList.add('is-active');
+        t.setAttribute('aria-selected', 'true');
+      } else {
+        t.classList.remove('is-active');
+        t.setAttribute('aria-selected', 'false');
+      }
+    });
+    panels.forEach((p) => {
+      p.classList.toggle('is-active', p.dataset.ucPanel === id);
+    });
     try { localStorage.setItem('flus_uc_tab', id); } catch (_e) {}
   }
   tabs.forEach((t) => t.addEventListener('click', () => activate(t.dataset.ucTab)));
