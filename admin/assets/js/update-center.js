@@ -1,17 +1,36 @@
 (function () {
   'use strict';
 
+  // Tema claro/oscuro persistente (por defecto oscuro de FLUS Admin)
+  const themeBtn = document.getElementById('ucThemeToggle');
+  function applyTheme(t) {
+    if (t === 'light') {
+      document.documentElement.setAttribute('data-theme', 'light');
+      if (themeBtn) themeBtn.textContent = 'Modo oscuro';
+    } else {
+      document.documentElement.setAttribute('data-theme', 'dark');
+      if (themeBtn) themeBtn.textContent = 'Modo claro';
+    }
+    try { localStorage.setItem('flus_admin_theme', t); } catch (_e) {}
+  }
+  let savedTheme = 'dark';
+  try { savedTheme = localStorage.getItem('flus_admin_theme') || 'dark'; } catch (_e) {}
+  applyTheme(savedTheme);
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+      applyTheme(cur === 'light' ? 'dark' : 'light');
+    });
+  }
+
+  // Pestañas
   const tabs = Array.from(document.querySelectorAll('[data-uc-tab]'));
   const panels = Array.from(document.querySelectorAll('[data-uc-panel]'));
   function activate(id) {
     tabs.forEach((t) => {
-      if (t.dataset.ucTab === id) {
-        t.classList.add('is-active');
-        t.setAttribute('aria-selected', 'true');
-      } else {
-        t.classList.remove('is-active');
-        t.setAttribute('aria-selected', 'false');
-      }
+      const active = t.dataset.ucTab === id;
+      t.classList.toggle('is-active', active);
+      t.setAttribute('aria-selected', active ? 'true' : 'false');
     });
     panels.forEach((p) => {
       p.classList.toggle('is-active', p.dataset.ucPanel === id);
@@ -25,6 +44,14 @@
   if (urlTab && panels.some((p) => p.dataset.ucPanel === urlTab)) activate(urlTab);
   else if (saved && panels.some((p) => p.dataset.ucPanel === saved)) activate(saved);
 
+  // Cerrar modales
+  document.querySelectorAll('[data-uc-close-modal]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.closest('.uc-modal');
+      if (target) target.classList.remove('is-open');
+    });
+  });
+
   // Modal de actualización individual
   const modal = document.getElementById('ucUpdateModal');
   document.querySelectorAll('[data-uc-open-update]').forEach((btn) => {
@@ -34,17 +61,105 @@
       document.getElementById('ucModalLabel').textContent = btn.dataset.label || '';
       document.getElementById('ucModalCurrent').textContent = btn.dataset.current || '—';
       document.getElementById('ucModalCash').textContent = Number(btn.dataset.openCash || 0) > 0
-        ? `Atención: hay ${btn.dataset.openCash} caja(s) abierta(s).`
+        ? `Atención: hay ${btn.dataset.openCash} caja(s) abierta(s). Con «cuando cierre la última caja» no se interrumpen las ventas.`
         : 'Sin turnos abiertos.';
       modal.classList.add('is-open');
     });
   });
-  document.querySelectorAll('[data-uc-close-modal]').forEach((btn) => {
+
+  // Modal de registrar comercio
+  const provModal = document.getElementById('ucProvisionModal');
+  document.querySelectorAll('[data-uc-open-provision]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const target = btn.closest('.uc-modal');
-      if (target) target.classList.remove('is-open');
+      if (provModal) provModal.classList.add('is-open');
     });
   });
+
+  // Modal configurar instalación
+  const editModal = document.getElementById('ucEditInstModal');
+  document.querySelectorAll('[data-uc-open-edit-inst]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!editModal) return;
+      document.getElementById('ucEditInstUid').value = btn.dataset.instUid || '';
+      document.getElementById('ucRotateInstUid').value = btn.dataset.instUid || '';
+      document.getElementById('ucEditInstLabel').value = btn.dataset.label || '';
+      document.getElementById('ucEditInstChannel').value = btn.dataset.channel || 'lab';
+      document.getElementById('ucEditInstPilot').checked = btn.dataset.pilot === '1';
+      document.getElementById('ucEditInstPaused').checked = btn.dataset.paused === '1';
+      const cli = document.getElementById('ucEditInstClient');
+      if (cli) cli.value = btn.dataset.clientId || '0';
+      editModal.classList.add('is-open');
+    });
+  });
+
+  // Modal timeline de pasos
+  const tlModal = document.getElementById('ucTimelineModal');
+  const tlList = document.getElementById('ucTimelineList');
+  const tlSub = document.getElementById('ucTimelineSub');
+  const stateNames = {
+    pending: 'Pendiente',
+    authorized: 'Autorizada',
+    checking_compatibility: 'Comprobando',
+    waiting_schedule: 'Programada',
+    waiting_cash_close: 'Esperando cierre de caja',
+    downloading: 'Descargando',
+    verifying: 'Verificando firma e integridad',
+    preparing: 'Preparando archivos',
+    backing_up: 'Creando respaldo',
+    maintenance: 'Modo mantenimiento',
+    migrating: 'Actualizando datos',
+    reconciling: 'Conciliando',
+    activating: 'Activando nueva versión',
+    verifying_health: 'Verificando funcionamiento',
+    completed: 'Completada',
+    failed: 'Fallida',
+    cancelled: 'Cancelada',
+    recovering: 'Recuperando',
+    recovery_completed: 'Recuperada correctamente',
+    intervention_required: 'Requiere atención manual',
+  };
+  document.querySelectorAll('[data-uc-open-timeline]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!tlModal || !tlList) return;
+      if (tlSub) tlSub.textContent = btn.dataset.jobTitle || '';
+      tlList.innerHTML = '';
+      let events = [];
+      try { events = JSON.parse(btn.dataset.events || '[]'); } catch (_e) { events = []; }
+      if (!Array.isArray(events) || events.length === 0) {
+        const li = document.createElement('li');
+        li.textContent = 'Todavía no hay eventos registrados para este trabajo.';
+        tlList.appendChild(li);
+      } else {
+        events.forEach((ev) => {
+          const li = document.createElement('li');
+          const strong = document.createElement('strong');
+          strong.textContent = stateNames[ev.state] || ev.state || 'Evento';
+          const meta = document.createElement('div');
+          meta.className = 'uc-muted';
+          meta.textContent = [ev.created_at || '', ev.detail || ''].filter(Boolean).join(' · ');
+          li.append(strong, meta);
+          tlList.appendChild(li);
+        });
+      }
+      tlModal.classList.add('is-open');
+    });
+  });
+
+  // Botón copiar secreto una sola vez
+  const copyBtn = document.getElementById('ucCopySecretBtn');
+  const secretBox = document.getElementById('ucSecretTextarea');
+  if (copyBtn && secretBox) {
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(secretBox.value);
+        copyBtn.textContent = 'Copiado ✓';
+      } catch (_e) {
+        secretBox.select();
+        document.execCommand('copy');
+        copyBtn.textContent = 'Copiado ✓';
+      }
+    });
+  }
 
   // Modal de confirmación sin alert/confirm nativo
   const confirmModal = document.getElementById('ucConfirmModal');

@@ -38,6 +38,22 @@ $recent_payments = $pdo->query("SELECT p.*, c.legal_name, c.trade_name FROM paym
 $upcoming        = $pdo->query("SELECT l.*, c.legal_name, c.trade_name, DATEDIFF(l.expires_at, CURDATE()) AS days_left FROM licenses l JOIN clients c ON c.id = l.client_id WHERE l.expires_at BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 15 DAY) AND l.status NOT IN ('vencida','suspendida') ORDER BY l.expires_at ASC LIMIT 8")->fetchAll();
 $expired_recent  = $pdo->query("SELECT l.*, c.legal_name, c.trade_name FROM licenses l JOIN clients c ON c.id = l.client_id WHERE l.expires_at < CURDATE() AND l.status NOT IN ('suspendida') ORDER BY l.expires_at DESC LIMIT 5")->fetchAll();
 $recent_license_events = admin_license_events_recent($pdo, 8);
+
+$uc_summary = null;
+try {
+    $hasUcTable = (int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'uc_installation_updates'")->fetchColumn() > 0;
+    if ($hasUcTable) {
+        $uc_summary = [
+            'total' => (int)$pdo->query('SELECT COUNT(*) FROM uc_installation_updates')->fetchColumn(),
+            'updated' => (int)$pdo->query("SELECT COUNT(*) FROM uc_installation_updates WHERE compatibility_status = 'up_to_date'")->fetchColumn(),
+            'pending' => (int)$pdo->query("SELECT COUNT(*) FROM uc_installation_updates WHERE compatibility_status = 'compatible'")->fetchColumn(),
+            'running' => (int)$pdo->query("SELECT COUNT(*) FROM uc_jobs WHERE state IN ('pending','waiting_schedule','waiting_cash_close','downloading','verifying','preparing','backing_up','maintenance','migrating','reconciling','activating','verifying_health','recovering')")->fetchColumn(),
+            'errors' => (int)$pdo->query("SELECT COUNT(*) FROM uc_jobs WHERE state IN ('failed','intervention_required')")->fetchColumn(),
+        ];
+    }
+} catch (Throwable $ucEx) {
+    $uc_summary = null;
+}
 ?>
 <div class="cards-grid">
   <div class="stat-card accent">
@@ -90,6 +106,22 @@ $recent_license_events = admin_license_events_recent($pdo, 8);
     <?= count($expired_recent)>3?' y más...':'' ?>
   </div>
   <a href="<?= admin_url('expirations.php') ?>" class="btn btn-danger btn-sm" style="flex-shrink:0">Gestionar</a>
+</div>
+<?php endif; ?>
+
+<?php if ($uc_summary !== null): ?>
+<div class="dash-panel" style="margin-bottom:18px;">
+  <div class="dash-panel-header">
+    Centro de actualizaciones
+    <a href="<?= admin_url('updates.php') ?>" class="panel-link">Administrar →</a>
+  </div>
+  <div class="dash-panel-body" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;padding:14px 16px;">
+    <div><span class="dash-row-meta">Comercios</span><br><strong><?= $uc_summary['total'] ?></strong></div>
+    <div><span class="dash-row-meta">Actualizados</span><br><strong style="color:#4ade80;"><?= $uc_summary['updated'] ?></strong></div>
+    <div><span class="dash-row-meta">Por actualizar</span><br><strong style="color:#38bdf8;"><?= $uc_summary['pending'] ?></strong></div>
+    <div><span class="dash-row-meta">En curso / Espera</span><br><strong style="color:#fbbf24;"><?= $uc_summary['running'] ?></strong></div>
+    <div><span class="dash-row-meta">Con alerta</span><br><strong style="color:<?= $uc_summary['errors'] > 0 ? '#f87171' : 'inherit' ?>;"><?= $uc_summary['errors'] ?></strong></div>
+  </div>
 </div>
 <?php endif; ?>
 

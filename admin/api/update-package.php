@@ -22,6 +22,12 @@ if (!$auth['ok']) {
 
 $inst = $auth['installation'];
 $instUid = (string) $inst['installation_uid'];
+if ((int) ($inst['updates_paused'] ?? 0) === 1) {
+    header('Content-Type: application/json; charset=utf-8');
+    http_response_code(403);
+    echo json_encode(['ok' => false, 'error' => 'INSTALLATION_PAUSED']);
+    exit;
+}
 $releaseId = trim((string) ($_GET['release_id'] ?? ''));
 $jobUid = trim((string) ($_GET['job_uid'] ?? ''));
 

@@ -52,14 +52,18 @@ if (request_is_post()) {
             $relId = (string) ($_POST['release_id'] ?? '');
             $reason = trim((string) ($_POST['reason'] ?? 'Revocada desde FLUS Admin'));
             $res = admin_uc_revoke_release($pdo, $relId, $reason, $actor);
-            set_flash('warning', "Versión {$relId} revocada. Se cancelaron {$res['cancelled_jobs']} actualización(es) pendiente(s).");
+            set_flash('warning', "Versión {$relId} revocada. Se cancelaron {$res['cancelled_jobs']} actualización(es) pendiente(s) o en descarga.");
         } elseif ($action === 'create_job') {
             $instUid = (string) ($_POST['installation_uid'] ?? '');
             $relId = (string) ($_POST['release_id'] ?? '');
-            $mode = (string) ($_POST['schedule_mode'] ?? 'now');
+            $mode = (string) ($_POST['schedule_mode'] ?? 'after_cash_close');
             $schedFor = trim((string) ($_POST['scheduled_for'] ?? ''));
             $res = admin_uc_create_job($pdo, $instUid, $relId, $mode, $schedFor !== '' ? $schedFor : null, $actor);
             set_flash('success', "Actualización autorizada para el comercio ({$res['job_uid']}).");
+        } elseif ($action === 'retry_job') {
+            $jobUid = (string) ($_POST['job_uid'] ?? '');
+            $res = admin_uc_retry_job($pdo, $jobUid, $actor);
+            set_flash('success', "Reintento autorizado como nuevo trabajo ({$res['job_uid']}).");
         } elseif ($action === 'cancel_job') {
             $jobUid = (string) ($_POST['job_uid'] ?? '');
             $st = $pdo->prepare("UPDATE uc_jobs SET state = 'cancelled', error_code = 'CANCELLED_BY_ADMIN', completed_at = NOW() WHERE job_uid = ? AND state IN ('pending','waiting_schedule','waiting_cash_close','downloading')");
@@ -71,6 +75,53 @@ if (request_is_post()) {
             } else {
                 set_flash('warning', 'La actualización ya superó el punto de cancelación.');
             }
+        } elseif ($action === 'provision_installation') {
+            $label = trim((string) ($_POST['business_label'] ?? ''));
+            $uid = trim((string) ($_POST['installation_uid'] ?? ''));
+            $uid = preg_replace('/[^a-zA-Z0-9._-]/', '_', $uid);
+            $modality = in_array((string) ($_POST['modality'] ?? 'web'), ['web', 'server'], true) ? (string) $_POST['modality'] : 'web';
+            $channel = in_array((string) ($_POST['channel'] ?? 'lab'), admin_uc_channels(), true) ? (string) $_POST['channel'] : 'lab';
+            $isPilot = !empty($_POST['is_pilot']);
+            $clientId = (int) ($_POST['client_id'] ?? 0);
+            if ($label === '' || $uid === '') {
+                throw new RuntimeException('Completá el nombre del comercio y el identificador único.');
+            }
+            $prov = admin_uc_provision_installation($pdo, $uid, $label, $modality, $channel, $isPilot);
+            if ($clientId > 0) {
+                $pdo->prepare('UPDATE uc_installation_updates SET client_id = ? WHERE installation_uid = ?')->execute([$clientId, $uid]);
+            }
+            $_SESSION['uc_secret_once'] = [
+                'title' => "Credencial inicial para {$label}",
+                'installation_uid' => $prov['installation_uid'],
+                'channel' => $prov['channel'],
+                'modality' => $prov['modality'],
+                'install_secret' => $prov['install_secret'],
+            ];
+            set_flash('success', "Comercio '{$label}' registrado. Copiá su credencial ahora: no volverá a mostrarse.");
+            redirect_to(admin_url('updates.php?tab=instalaciones'));
+        } elseif ($action === 'update_installation') {
+            $uid = (string) ($_POST['installation_uid'] ?? '');
+            admin_uc_update_installation_settings($pdo, $uid, [
+                'business_label' => (string) ($_POST['business_label'] ?? ''),
+                'channel' => (string) ($_POST['channel'] ?? 'lab'),
+                'is_pilot' => !empty($_POST['is_pilot']),
+                'updates_paused' => !empty($_POST['updates_paused']),
+                'client_id' => (int) ($_POST['client_id'] ?? 0),
+            ]);
+            set_flash('success', 'Configuración del comercio actualizada.');
+            redirect_to(admin_url('updates.php?tab=instalaciones'));
+        } elseif ($action === 'rotate_secret') {
+            $uid = (string) ($_POST['installation_uid'] ?? '');
+            $rot = admin_uc_rotate_installation_secret($pdo, $uid);
+            $_SESSION['uc_secret_once'] = [
+                'title' => "Nueva credencial rotada ({$uid})",
+                'installation_uid' => $rot['installation_uid'],
+                'channel' => '',
+                'modality' => '',
+                'install_secret' => $rot['install_secret'],
+            ];
+            set_flash('warning', 'Credencial rotada. Actualizá agent.json en el comercio antes del próximo ciclo.');
+            redirect_to(admin_url('updates.php?tab=instalaciones'));
         } elseif ($action === 'create_rollout') {
             $relId = (string) ($_POST['release_id'] ?? '');
             $insts = array_map('strval', (array) ($_POST['installations'] ?? []));
@@ -82,7 +133,7 @@ if (request_is_post()) {
                 'max_concurrency' => max(1, (int) ($_POST['max_concurrency'] ?? 1)),
                 'pilot_first' => !empty($_POST['pilot_first']),
                 'auto_pause_on_error' => !empty($_POST['auto_pause_on_error']),
-                'schedule_mode' => (string) ($_POST['schedule_mode'] ?? 'now'),
+                'schedule_mode' => (string) ($_POST['schedule_mode'] ?? 'after_cash_close'),
             ], $actor);
             set_flash('success', 'Distribución creada: ' . count($res['jobs_created']) . ' iniciada(s), ' . count($res['skipped']) . ' omitida(s).');
         } elseif ($action === 'pause_rollout') {
@@ -110,6 +161,13 @@ if (request_is_post()) {
     redirect_to(admin_url('updates.php'));
 }
 
+// Secreto de un solo uso tras alta o rotación (se elimina de sesión inmediatamente)
+$secretOnce = null;
+if (!empty($_SESSION['uc_secret_once']) && is_array($_SESSION['uc_secret_once'])) {
+    $secretOnce = $_SESSION['uc_secret_once'];
+    unset($_SESSION['uc_secret_once']);
+}
+
 // Datos para vistas
 $installations = $pdo->query('SELECT * FROM uc_installation_updates ORDER BY is_pilot DESC, business_label ASC')->fetchAll(PDO::FETCH_ASSOC);
 $releases = $pdo->query('SELECT * FROM uc_releases ORDER BY id DESC')->fetchAll(PDO::FETCH_ASSOC);
@@ -117,6 +175,35 @@ $rollouts = $pdo->query('SELECT * FROM uc_rollouts ORDER BY id DESC LIMIT 30')->
 $jobs = $pdo->query('SELECT * FROM uc_jobs ORDER BY id DESC LIMIT 100')->fetchAll(PDO::FETCH_ASSOC);
 $keys = $pdo->query('SELECT id, kid, key_bits, status, notes, created_at, revoked_at FROM uc_signing_keys ORDER BY id DESC')->fetchAll(PDO::FETCH_ASSOC);
 $promotions = $pdo->query('SELECT * FROM uc_channel_promotions ORDER BY id DESC LIMIT 40')->fetchAll(PDO::FETCH_ASSOC);
+$staleJobs = admin_uc_stale_jobs($pdo, 15);
+
+$clientsList = [];
+try {
+    $clientsList = $pdo->query('SELECT id, legal_name, trade_name FROM clients ORDER BY COALESCE(NULLIF(trade_name,""), legal_name) ASC LIMIT 300')->fetchAll(PDO::FETCH_ASSOC);
+} catch (Throwable) {}
+
+$instByUid = [];
+foreach ($installations as $inRow) {
+    $instByUid[(string) $inRow['installation_uid']] = $inRow;
+}
+
+$lastJobByInst = [];
+$eventsByJob = [];
+if ($jobs !== []) {
+    $jobUids = array_map(static fn($j) => (string) $j['job_uid'], $jobs);
+    $ph = implode(',', array_fill(0, count($jobUids), '?'));
+    $stEvAll = $pdo->prepare("SELECT job_uid, state, detail, error_code, created_at FROM uc_job_events WHERE job_uid IN ({$ph}) ORDER BY id ASC");
+    $stEvAll->execute($jobUids);
+    foreach ($stEvAll->fetchAll(PDO::FETCH_ASSOC) as $evRow) {
+        $eventsByJob[(string) $evRow['job_uid']][] = $evRow;
+    }
+    foreach ($jobs as $j) {
+        $iu = (string) $j['installation_uid'];
+        if (!isset($lastJobByInst[$iu])) {
+            $lastJobByInst[$iu] = $j;
+        }
+    }
+}
 
 $latestPublished = null;
 foreach ($releases as $r) {
@@ -125,6 +212,17 @@ foreach ($releases as $r) {
         break;
     }
 }
+
+$availableVersionForInst = static function (array $inst) use ($releases): ?string {
+    foreach ($releases as $rel) {
+        if ($rel['status'] !== 'published') continue;
+        $c = admin_uc_evaluate_compatibility($inst, $rel);
+        if ($c['compatible'] && $c['is_upgrade']) {
+            return (string) $rel['version'];
+        }
+    }
+    return null;
+};
 
 $kpiUpdated = 0; $kpiPending = 0; $kpiIncompat = 0; $kpiOffline = 0; $kpiRunning = 0; $kpiFailed = 0;
 foreach ($installations as $in) {
@@ -148,13 +246,13 @@ $stateLabels = [
     'pending' => ['Pendiente', 'gray'],
     'checking_compatibility' => ['Comprobando', 'info'],
     'waiting_schedule' => ['Programada', 'info'],
-    'waiting_cash_close' => ['Esperando caja', 'warn'],
+    'waiting_cash_close' => ['Esperando cierre de caja', 'warn'],
     'downloading' => ['Descargando', 'info'],
     'verifying' => ['Verificando', 'info'],
     'preparing' => ['Preparando', 'info'],
     'backing_up' => ['Respaldando', 'info'],
     'maintenance' => ['Mantenimiento', 'warn'],
-    'migrating' => ['Migrando', 'warn'],
+    'migrating' => ['Actualizando datos', 'warn'],
     'reconciling' => ['Conciliando', 'info'],
     'activating' => ['Activando', 'warn'],
     'verifying_health' => ['Verificando salud', 'info'],
@@ -173,19 +271,34 @@ require_once __DIR__ . '/includes/layout-header.php';
 <link rel="stylesheet" href="<?= admin_url('assets/css/update-center.css?v=' . (is_file(__DIR__ . '/assets/css/update-center.css') ? filemtime(__DIR__ . '/assets/css/update-center.css') : time())) ?>">
 
 <div class="uc-wrap">
-  <div class="uc-tabs" role="tablist">
-    <button type="button" class="uc-tab is-active" data-uc-tab="resumen">Resumen</button>
-    <button type="button" class="uc-tab" data-uc-tab="instalaciones">Instalaciones (<?= count($installations) ?>)</button>
-    <button type="button" class="uc-tab" data-uc-tab="versiones">Versiones y canales (<?= count($releases) ?>)</button>
-    <button type="button" class="uc-tab" data-uc-tab="masivas">Distribución masiva</button>
-    <button type="button" class="uc-tab" data-uc-tab="historial">Historial (<?= count($jobs) ?>)</button>
+  <div class="uc-toolbar">
+    <div class="uc-tabs" role="tablist" aria-label="Secciones de actualizaciones">
+      <button type="button" class="uc-tab is-active" data-uc-tab="resumen">Resumen</button>
+      <button type="button" class="uc-tab" data-uc-tab="instalaciones">Instalaciones (<?= count($installations) ?>)</button>
+      <button type="button" class="uc-tab" data-uc-tab="versiones">Versiones y canales (<?= count($releases) ?>)</button>
+      <button type="button" class="uc-tab" data-uc-tab="masivas">Distribución masiva</button>
+      <button type="button" class="uc-tab" data-uc-tab="historial">Historial (<?= count($jobs) ?>)</button>
+    </div>
+    <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" id="ucThemeToggle" aria-label="Cambiar tema claro u oscuro">Tema</button>
   </div>
+
+  <?php if ($staleJobs !== []): ?>
+    <div class="uc-alert-stale" role="alert">
+      <strong>Atención: <?= count($staleJobs) ?> actualización(es) llevan más de 15 minutos sin avanzar.</strong>
+      <span>
+        <?= e(implode(' · ', array_map(
+            static fn(array $sj): string => ($sj['business_label'] ?: $sj['installation_uid']) . ' (' . ($stateLabels[$sj['state']][0] ?? $sj['state']) . ')',
+            $staleJobs
+        ))) ?>
+      </span>
+    </div>
+  <?php endif; ?>
 
   <!-- RESUMEN -->
   <section class="uc-panel is-active" data-uc-panel="resumen">
     <div class="uc-kpis">
       <div class="uc-kpi uc-kpi-ok"><div class="uc-kpi-lbl">Actualizadas</div><div class="uc-kpi-val"><?= $kpiUpdated ?></div></div>
-      <div class="uc-kpi uc-kpi-info"><div class="uc-kpi-lbl">Pendientes</div><div class="uc-kpi-val"><?= $kpiPending ?></div></div>
+      <div class="uc-kpi uc-kpi-info"><div class="uc-kpi-lbl">Disponibles</div><div class="uc-kpi-val"><?= $kpiPending ?></div></div>
       <div class="uc-kpi uc-kpi-warn"><div class="uc-kpi-lbl">Incompatibles</div><div class="uc-kpi-val"><?= $kpiIncompat ?></div></div>
       <div class="uc-kpi"><div class="uc-kpi-lbl">Desconectadas</div><div class="uc-kpi-val"><?= $kpiOffline ?></div></div>
       <div class="uc-kpi uc-kpi-info"><div class="uc-kpi-lbl">En curso</div><div class="uc-kpi-val"><?= $kpiRunning ?></div></div>
@@ -211,7 +324,7 @@ require_once __DIR__ . '/includes/layout-header.php';
       <div class="uc-card">
         <h2>Claves de firma de confianza</h2>
         <div class="uc-table-wrap">
-          <table class="uc-table" style="min-width:340px;">
+          <table class="uc-table" style="min-width:320px;">
             <thead><tr><th>Clave</th><th>Bits</th><th>Estado</th><th>Acción</th></tr></thead>
             <tbody>
             <?php foreach ($keys as $k): ?>
@@ -231,7 +344,7 @@ require_once __DIR__ . '/includes/layout-header.php';
           </table>
         </div>
         <details class="uc-adv">
-          <summary>Registrar nueva clave pública RSA-3072</summary>
+          <summary>Registrar nueva clave pública</summary>
           <form method="post" style="margin-top:10px;display:grid;gap:8px;">
             <?= csrf_input() ?>
             <input type="hidden" name="uc_action" value="register_key">
@@ -248,27 +361,46 @@ require_once __DIR__ . '/includes/layout-header.php';
   <!-- INSTALACIONES -->
   <section class="uc-panel" data-uc-panel="instalaciones">
     <div class="uc-card">
-      <h2>Comercios e instalaciones</h2>
+      <div class="uc-card-head">
+        <h2>Comercios e instalaciones</h2>
+        <button type="button" class="uc-btn uc-btn-primary uc-btn-sm" data-uc-open-provision>+ Registrar comercio</button>
+      </div>
       <div class="uc-filters">
         <div class="uc-field"><label>Buscar</label><input id="ucFilterQ" type="search" placeholder="Comercio o versión..."></div>
         <div class="uc-field"><label>Modalidad</label><select id="ucFilterModality"><option value="">Todas</option><option value="web">Web</option><option value="server">Server</option></select></div>
         <div class="uc-field"><label>Canal</label><select id="ucFilterChannel"><option value="">Todos</option><?php foreach ($channelLabels as $ck => $cl): ?><option value="<?= e($ck) ?>"><?= e($cl) ?></option><?php endforeach; ?></select></div>
-        <div class="uc-field"><label>Estado</label><select id="ucFilterStatus"><option value="">Todos</option><option value="up_to_date">Actualizada</option><option value="compatible">Pendiente</option><option value="incompatible">Incompatible</option></select></div>
+        <div class="uc-field"><label>Estado</label><select id="ucFilterStatus"><option value="">Todos</option><option value="up_to_date">Actualizada</option><option value="compatible">Con actualización</option><option value="incompatible">Incompatible</option></select></div>
       </div>
 
       <div class="uc-table-wrap">
         <table class="uc-table">
-          <thead><tr><th>Comercio</th><th>Modalidad</th><th>Canal</th><th>Instalada</th><th>Última conexión</th><th>Respaldo</th><th>Compatibilidad</th><th>Acción</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Comercio</th>
+              <th>Versión actual</th>
+              <th>Disponible</th>
+              <th>Última conexión</th>
+              <th>Cajas abiertas</th>
+              <th>Respaldo</th>
+              <th>Compatibilidad</th>
+              <th>Último resultado</th>
+              <th>Acciones</th>
+            </tr>
+          </thead>
           <tbody>
           <?php foreach ($installations as $in): ?>
             <?php
               $cs = (string) $in['compatibility_status'];
               $cBadge = match ($cs) {
-                  'up_to_date' => ['Actualizada', 'uc-badge-ok'],
+                  'up_to_date' => ['Al día', 'uc-badge-ok'],
                   'compatible' => ['Compatible', 'uc-badge-info'],
                   'incompatible' => ['Incompatible', 'uc-badge-err'],
                   default => ['Sin comprobar', 'uc-badge-gray'],
               };
+              $availVer = $availableVersionForInst($in);
+              $lastJob = $lastJobByInst[(string) $in['installation_uid']] ?? null;
+              [$ljLbl, $ljTone] = $lastJob ? ($stateLabels[$lastJob['state']] ?? [$lastJob['state'], 'gray']) : ['Sin historial', 'gray'];
+              $isPaused = (int) ($in['updates_paused'] ?? 0) === 1;
             ?>
             <tr data-uc-inst-row
                 data-search="<?= e($in['business_label'] . ' ' . $in['installation_uid'] . ' ' . ($in['commercial_version'] ?? '')) ?>"
@@ -277,31 +409,52 @@ require_once __DIR__ . '/includes/layout-header.php';
                 data-status="<?= e($cs) ?>">
               <td>
                 <strong><?= e($in['business_label']) ?></strong>
-                <?php if ((int) $in['is_pilot'] === 1): ?> <span class="uc-badge uc-badge-info">Piloto</span><?php endif; ?>
-                <?php if ((int) $in['open_cash_sessions'] > 0): ?><div class="uc-muted">Caja abierta (<?= (int) $in['open_cash_sessions'] ?>)</div><?php endif; ?>
+                <div class="uc-muted">
+                  <?= e(ucfirst((string) $in['modality'])) ?> · <?= e($channelLabels[$in['channel']] ?? $in['channel']) ?>
+                  <?php if ((int) $in['is_pilot'] === 1): ?> · <span class="uc-badge uc-badge-info">Piloto</span><?php endif; ?>
+                  <?php if ($isPaused): ?> · <span class="uc-badge uc-badge-warn">Pausado</span><?php endif; ?>
+                </div>
               </td>
-              <td><?= e(ucfirst((string) $in['modality'])) ?></td>
-              <td><span class="uc-badge uc-badge-gray"><?= e($channelLabels[$in['channel']] ?? $in['channel']) ?></span></td>
               <td><?= e($in['commercial_version'] ?: '—') ?></td>
+              <td><?= $availVer ? '<strong>' . e($availVer) . '</strong>' : '<span class="uc-muted">—</span>' ?></td>
               <td><?= e($in['last_checkin_at'] ? format_datetime($in['last_checkin_at']) : 'Desconectada') ?></td>
+              <td>
+                <?php if ((int) $in['open_cash_sessions'] > 0): ?>
+                  <span class="uc-badge uc-badge-warn"><?= (int) $in['open_cash_sessions'] ?> abierta(s)</span>
+                <?php else: ?>
+                  <span class="uc-badge uc-badge-ok">Cerradas</span>
+                <?php endif; ?>
+              </td>
               <td><?= e($in['last_backup_status'] === 'verified' ? 'Verificado' : 'Pendiente') ?></td>
               <td>
                 <span class="uc-badge <?= $cBadge[1] ?>"><?= e($cBadge[0]) ?></span>
                 <?php if (!empty($in['compatibility_note'])): ?><div class="uc-muted"><?= e($in['compatibility_note']) ?></div><?php endif; ?>
               </td>
-              <td>
+              <td><span class="uc-badge uc-badge-<?= e($ljTone) ?>"><?= e($ljLbl) ?></span></td>
+              <td class="uc-actions-cell">
                 <button type="button" class="uc-btn uc-btn-primary uc-btn-sm"
                         data-uc-open-update
                         data-inst-uid="<?= e($in['installation_uid']) ?>"
                         data-label="<?= e($in['business_label']) ?>"
                         data-current="<?= e($in['commercial_version'] ?: '—') ?>"
-                        data-open-cash="<?= (int) $in['open_cash_sessions'] ?>">
+                        data-open-cash="<?= (int) $in['open_cash_sessions'] ?>"
+                        <?= $isPaused ? 'disabled title="Reanudá las actualizaciones para este comercio"' : '' ?>>
                   Actualizar
+                </button>
+                <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm"
+                        data-uc-open-edit-inst
+                        data-inst-uid="<?= e($in['installation_uid']) ?>"
+                        data-label="<?= e($in['business_label']) ?>"
+                        data-channel="<?= e($in['channel']) ?>"
+                        data-pilot="<?= (int) $in['is_pilot'] ?>"
+                        data-paused="<?= $isPaused ? 1 : 0 ?>"
+                        data-client-id="<?= (int) ($in['client_id'] ?? 0) ?>">
+                  Configurar
                 </button>
               </td>
             </tr>
           <?php endforeach; ?>
-          <?php if ($installations === []): ?><tr><td colspan="8" class="uc-muted">Todavía no hay instalaciones registradas.</td></tr><?php endif; ?>
+          <?php if ($installations === []): ?><tr><td colspan="9" class="uc-muted">Todavía no hay comercios registrados. Usá «+ Registrar comercio».</td></tr><?php endif; ?>
           </tbody>
         </table>
       </div>
@@ -315,10 +468,10 @@ require_once __DIR__ . '/includes/layout-header.php';
       <form method="post" enctype="multipart/form-data" style="display:flex;flex-wrap:wrap;gap:12px;align-items:end;">
         <?= csrf_input() ?>
         <input type="hidden" name="uc_action" value="upload_release">
-        <div class="uc-field" style="flex:1;min-width:240px;"><label>Paquete ZIP firmado (flus-update-package/2)</label><input type="file" name="package_zip" accept=".zip" required></div>
+        <div class="uc-field" style="flex:1;min-width:240px;"><label>Paquete ZIP firmado</label><input type="file" name="package_zip" accept=".zip" required></div>
         <button type="submit" class="uc-btn uc-btn-primary">Validar y publicar</button>
       </form>
-      <p class="uc-muted" style="margin:8px 0 0;">Se verifica automáticamente la firma RSA-3072 y los hashes individuales de cada archivo antes de publicar.</p>
+      <p class="uc-muted" style="margin:8px 0 0;">Se verifica automáticamente la firma digital, la estructura de archivos y cada checksum antes de habilitarla.</p>
     </div>
 
     <div class="uc-card">
@@ -351,7 +504,7 @@ require_once __DIR__ . '/includes/layout-header.php';
                     <input type="hidden" name="uc_action" value="revoke_release">
                     <input type="hidden" name="release_id" value="<?= e($r['release_id']) ?>">
                     <input type="hidden" name="reason" value="Revocación preventiva desde Admin">
-                    <button type="submit" class="uc-btn uc-btn-danger uc-btn-sm" data-uc-confirm="¿Revocar la versión <?= e($r['version']) ?>? Se cancelarán las actualizaciones pendientes.">Revocar</button>
+                    <button type="submit" class="uc-btn uc-btn-danger uc-btn-sm" data-uc-confirm="¿Revocar la versión <?= e($r['version']) ?>? Se cancelarán las actualizaciones pendientes o en descarga.">Revocar</button>
                   </form>
                 <?php else: ?>
                   <span class="uc-muted"><?= e($r['revoked_reason'] ?: 'Revocada') ?></span>
@@ -396,10 +549,10 @@ require_once __DIR__ . '/includes/layout-header.php';
         <?= csrf_input() ?>
         <input type="hidden" name="uc_action" value="create_rollout">
         <div class="uc-grid-2">
-          <div class="uc-field"><label>Nombre</label><input name="rollout_name" required placeholder="Despliegue piloto 1.4.1"></div>
-          <div class="uc-field"><label>Versión</label><select name="release_id" required><?php foreach ($releases as $r): if ($r['status'] !== 'published') continue; ?><option value="<?= e($r['release_id']) ?>"><?= e($r['version']) ?> (<?= e($r['initial_channel']) ?>)</option><?php endforeach; ?></select></div>
-          <div class="uc-field"><label>Concurrencia máxima</label><input name="max_concurrency" type="number" min="1" max="20" value="1"></div>
-          <div class="uc-field"><label>Momento</label><select name="schedule_mode"><option value="now">Actualizar cuando conecte</option><option value="after_cash_close">Cuando cierre la última caja</option></select></div>
+          <div class="uc-field"><label>Nombre</label><input name="rollout_name" required placeholder="Despliegue piloto 1.4.0-rc.2"></div>
+          <div class="uc-field"><label>Versión</label><select name="release_id" required><?php foreach ($releases as $r): if ($r['status'] !== 'published') continue; ?><option value="<?= e($r['release_id']) ?>"><?= e($r['version']) ?> (<?= e($channelLabels[$r['initial_channel']] ?? $r['initial_channel']) ?>)</option><?php endforeach; ?></select></div>
+          <div class="uc-field"><label>Comercios simultáneos</label><input name="max_concurrency" type="number" min="1" max="20" value="1"></div>
+          <div class="uc-field"><label>Momento</label><select name="schedule_mode"><option value="after_cash_close">Cuando cierre la última caja</option><option value="now">Actualizar cuando conecte</option></select></div>
         </div>
         <div style="display:flex;gap:18px;flex-wrap:wrap;font-size:13px;">
           <label><input type="checkbox" name="pilot_first" value="1" checked> Empezar por comercios piloto</label>
@@ -424,7 +577,7 @@ require_once __DIR__ . '/includes/layout-header.php';
       <h2>Distribuciones activas e históricas</h2>
       <div class="uc-table-wrap">
         <table class="uc-table">
-          <thead><tr><th>Nombre</th><th>Release</th><th>Estado</th><th>Concurrencia</th><th>Motivo</th><th>Acción</th></tr></thead>
+          <thead><tr><th>Nombre</th><th>Release</th><th>Estado</th><th>Simultáneos</th><th>Motivo</th><th>Acción</th></tr></thead>
           <tbody>
           <?php foreach ($rollouts as $ro): ?>
             <tr>
@@ -455,12 +608,17 @@ require_once __DIR__ . '/includes/layout-header.php';
       <h2>Historial de actualizaciones</h2>
       <div class="uc-table-wrap">
         <table class="uc-table">
-          <thead><tr><th>Comercio</th><th>Versión</th><th>Fecha</th><th>Responsable</th><th>Estado</th><th>Respaldo</th><th>Evidencia / Acciones</th></tr></thead>
+          <thead><tr><th>Comercio</th><th>Versión</th><th>Fecha</th><th>Responsable</th><th>Estado</th><th>Respaldo</th><th>Acciones</th></tr></thead>
           <tbody>
           <?php foreach ($jobs as $j): ?>
-            <?php [$lbl, $tone] = $stateLabels[$j['state']] ?? [$j['state'], 'gray']; ?>
+            <?php
+              [$lbl, $tone] = $stateLabels[$j['state']] ?? [$j['state'], 'gray'];
+              $bLabel = (string) ($instByUid[(string) $j['installation_uid']]['business_label'] ?? $j['installation_uid']);
+              $evList = $eventsByJob[(string) $j['job_uid']] ?? [];
+              $evJson = json_encode($evList, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            ?>
             <tr>
-              <td><?= e($j['installation_uid']) ?></td>
+              <td><strong><?= e($bLabel) ?></strong><div class="uc-muted"><?= e($j['installation_uid']) ?></div></td>
               <td><?= e(($j['from_version'] ?: '—') . ' → ' . $j['target_version']) ?></td>
               <td><?= e(format_datetime($j['created_at'])) ?></td>
               <td><?= e($j['authorized_by'] ?: '—') ?></td>
@@ -469,8 +627,15 @@ require_once __DIR__ . '/includes/layout-header.php';
                 <?php if (!empty($j['error_message'])): ?><div class="uc-muted"><?= e($j['error_message']) ?></div><?php endif; ?>
               </td>
               <td class="uc-muted"><?= e($j['backup_id'] ?: '—') ?></td>
-              <td style="white-space:nowrap;">
+              <td class="uc-actions-cell">
+                <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm"
+                        data-uc-open-timeline
+                        data-job-title="<?= e($bLabel . ' · ' . $j['target_version']) ?>"
+                        data-events="<?= e((string) $evJson) ?>">Ver pasos</button>
                 <a class="uc-btn uc-btn-ghost uc-btn-sm" href="<?= admin_url('updates.php?download_evidence=' . rawurlencode((string) $j['job_uid'])) ?>">Evidencia</a>
+                <?php if (in_array($j['state'], ['failed', 'cancelled', 'recovery_completed'], true)): ?>
+                  <form method="post" style="display:inline;"><?= csrf_input() ?><input type="hidden" name="uc_action" value="retry_job"><input type="hidden" name="job_uid" value="<?= e($j['job_uid']) ?>"><button type="submit" class="uc-btn uc-btn-primary uc-btn-sm" data-uc-confirm="¿Autorizar un nuevo intento para <?= e($bLabel) ?>?">Reintentar</button></form>
+                <?php endif; ?>
                 <?php if (in_array($j['state'], ['pending','waiting_schedule','waiting_cash_close','downloading'], true)): ?>
                   <form method="post" style="display:inline;"><?= csrf_input() ?><input type="hidden" name="uc_action" value="cancel_job"><input type="hidden" name="job_uid" value="<?= e($j['job_uid']) ?>"><button type="submit" class="uc-btn uc-btn-danger uc-btn-sm" data-uc-confirm="¿Cancelar esta actualización?">Cancelar</button></form>
                 <?php endif; ?>
@@ -486,10 +651,10 @@ require_once __DIR__ . '/includes/layout-header.php';
 </div>
 
 <!-- MODAL ACTUALIZACIÓN INDIVIDUAL -->
-<div class="uc-modal" id="ucUpdateModal" role="dialog" aria-modal="true">
+<div class="uc-modal" id="ucUpdateModal" role="dialog" aria-modal="true" aria-labelledby="ucUpdateModalTitle">
   <div class="uc-modal-box">
     <div class="uc-modal-head">
-      <h3>Actualizar comercio</h3>
+      <h3 id="ucUpdateModalTitle">Actualizar comercio</h3>
       <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-close-modal>Cerrar</button>
     </div>
     <p style="margin:0 0 6px;"><strong id="ucModalLabel"></strong> · Versión actual: <span id="ucModalCurrent"></span></p>
@@ -502,22 +667,22 @@ require_once __DIR__ . '/includes/layout-header.php';
         <label>Versión a instalar</label>
         <select name="release_id" required>
           <?php foreach ($releases as $r): if ($r['status'] !== 'published') continue; ?>
-            <option value="<?= e($r['release_id']) ?>"><?= e($r['version']) ?> · <?= e($channelLabels[$r['initial_channel']] ?? $r['initial_channel']) ?> (<?= e($r['package_type']) ?>)</option>
+            <option value="<?= e($r['release_id']) ?>"><?= e($r['version']) ?> · <?= e($channelLabels[$r['initial_channel']] ?? $r['initial_channel']) ?> (<?= e($r['package_type'] === 'full' ? 'Completa' : 'Incremental') ?>)</option>
           <?php endforeach; ?>
         </select>
       </div>
       <div class="uc-field">
         <label>Momento de ejecución</label>
         <select name="schedule_mode">
-          <option value="now">Actualizar ahora (en el próximo ciclo del agente)</option>
-          <option value="after_cash_close">Actualizar cuando cierre la última caja</option>
+          <option value="after_cash_close">Actualizar cuando cierre la última caja (recomendado)</option>
+          <option value="now">Actualizar en el próximo ciclo del agente</option>
         </select>
       </div>
       <div class="uc-field">
         <label>Programar fecha y hora (opcional)</label>
         <input type="datetime-local" name="scheduled_for">
       </div>
-      <p class="uc-muted" style="margin:0;">Antes de aplicar cambios se crea un respaldo verificable automático. Mantenimiento estimado: 1–2 min.</p>
+      <p class="uc-muted" style="margin:0;">Antes de aplicar cambios se crea un respaldo automático verificable. Si una caja está abierta, FLUS espera al cierre sin interrumpir ventas.</p>
       <div style="display:flex;gap:8px;justify-content:flex-end;">
         <button type="button" class="uc-btn uc-btn-ghost" data-uc-close-modal>Cancelar</button>
         <button type="submit" class="uc-btn uc-btn-primary">Autorizar actualización</button>
@@ -526,10 +691,130 @@ require_once __DIR__ . '/includes/layout-header.php';
   </div>
 </div>
 
+<!-- MODAL REGISTRAR / VINCULAR COMERCIO -->
+<div class="uc-modal" id="ucProvisionModal" role="dialog" aria-modal="true" aria-labelledby="ucProvTitle">
+  <div class="uc-modal-box">
+    <div class="uc-modal-head">
+      <h3 id="ucProvTitle">Registrar o vincular comercio</h3>
+      <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-close-modal>Cerrar</button>
+    </div>
+    <form method="post" style="display:grid;gap:12px;">
+      <?= csrf_input() ?>
+      <input type="hidden" name="uc_action" value="provision_installation">
+      <div class="uc-field">
+        <label>Vincular a cliente existente (opcional)</label>
+        <select name="client_id">
+          <option value="0">— Sin vincular —</option>
+          <?php foreach ($clientsList as $cl): ?>
+            <option value="<?= (int) $cl['id'] ?>"><?= e($cl['trade_name'] ?: $cl['legal_name']) ?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
+      <div class="uc-field"><label>Nombre visible del comercio</label><input name="business_label" required placeholder="Ej. NR Kiosco"></div>
+      <div class="uc-field"><label>Identificador único de instalación</label><input name="installation_uid" required placeholder="ej. nrkiosco_web_01"></div>
+      <div class="uc-grid-2">
+        <div class="uc-field"><label>Modalidad</label><select name="modality"><option value="web">FLUS Web</option><option value="server">FLUS Server</option></select></div>
+        <div class="uc-field"><label>Canal</label><select name="channel"><?php foreach ($channelLabels as $ck => $cl): ?><option value="<?= e($ck) ?>"><?= e($cl) ?></option><?php endforeach; ?></select></div>
+      </div>
+      <label style="font-size:13px;"><input type="checkbox" name="is_pilot" value="1"> Marcar como comercio piloto</label>
+      <p class="uc-muted" style="margin:0;">La credencial privada se genera cifrada (AES-256-GCM) y se muestra una única vez para copiarla al archivo privado del agente.</p>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button type="button" class="uc-btn uc-btn-ghost" data-uc-close-modal>Cancelar</button>
+        <button type="submit" class="uc-btn uc-btn-primary">Registrar comercio</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- MODAL CONFIGURAR INSTALACIÓN -->
+<div class="uc-modal" id="ucEditInstModal" role="dialog" aria-modal="true" aria-labelledby="ucEditInstTitle">
+  <div class="uc-modal-box">
+    <div class="uc-modal-head">
+      <h3 id="ucEditInstTitle">Configurar comercio</h3>
+      <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-close-modal>Cerrar</button>
+    </div>
+    <form method="post" style="display:grid;gap:12px;">
+      <?= csrf_input() ?>
+      <input type="hidden" name="uc_action" value="update_installation">
+      <input type="hidden" name="installation_uid" id="ucEditInstUid">
+      <div class="uc-field"><label>Nombre visible</label><input name="business_label" id="ucEditInstLabel" required></div>
+      <div class="uc-field">
+        <label>Cliente vinculado (opcional)</label>
+        <select name="client_id" id="ucEditInstClient">
+          <option value="0">— Sin vincular —</option>
+          <?php foreach ($clientsList as $cl): ?>
+            <option value="<?= (int) $cl['id'] ?>"><?= e($cl['trade_name'] ?: $cl['legal_name']) ?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
+      <div class="uc-field"><label>Canal</label><select name="channel" id="ucEditInstChannel"><?php foreach ($channelLabels as $ck => $cl): ?><option value="<?= e($ck) ?>"><?= e($cl) ?></option><?php endforeach; ?></select></div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;font-size:13px;">
+        <label><input type="checkbox" name="is_pilot" value="1" id="ucEditInstPilot"> Comercio piloto</label>
+        <label><input type="checkbox" name="updates_paused" value="1" id="ucEditInstPaused"> Pausar actualizaciones</label>
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button type="button" class="uc-btn uc-btn-ghost" data-uc-close-modal>Cancelar</button>
+        <button type="submit" class="uc-btn uc-btn-primary">Guardar cambios</button>
+      </div>
+    </form>
+    <hr style="border:0;border-top:1px solid var(--border,#252d45);margin:16px 0;">
+    <form method="post" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+      <?= csrf_input() ?>
+      <input type="hidden" name="uc_action" value="rotate_secret">
+      <input type="hidden" name="installation_uid" id="ucRotateInstUid">
+      <span class="uc-muted">¿Sospecha de filtración? Rotar la credencial invalida la anterior.</span>
+      <button type="submit" class="uc-btn uc-btn-danger uc-btn-sm" data-uc-confirm="¿Rotar la credencial de este comercio? Tendrás que actualizar su agent.json.">Rotar credencial</button>
+    </form>
+  </div>
+</div>
+
+<!-- MODAL PASOS / TIMELINE -->
+<div class="uc-modal" id="ucTimelineModal" role="dialog" aria-modal="true" aria-labelledby="ucTimelineTitle">
+  <div class="uc-modal-box">
+    <div class="uc-modal-head">
+      <h3 id="ucTimelineTitle">Progreso de actualización</h3>
+      <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-close-modal>Cerrar</button>
+    </div>
+    <p id="ucTimelineSub" style="margin:0 0 12px;font-weight:600;"></p>
+    <ul id="ucTimelineList" class="uc-timeline"></ul>
+  </div>
+</div>
+
+<!-- MODAL CREDENCIAL DE UN SOLO USO -->
+<?php if ($secretOnce !== null): ?>
+<div class="uc-modal is-open" id="ucSecretOnceModal" role="dialog" aria-modal="true" aria-labelledby="ucSecretTitle">
+  <div class="uc-modal-box">
+    <div class="uc-modal-head">
+      <h3 id="ucSecretTitle"><?= e($secretOnce['title']) ?></h3>
+      <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-close-modal>Cerrar</button>
+    </div>
+    <p class="uc-muted" style="margin:0 0 10px;">Copiá esta plantilla en <code>agent.json</code> fuera de <code>public/</code>. Esta credencial se cifra en la base y <strong>no volverá a mostrarse</strong>.</p>
+    <?php
+      $tplJson = json_encode([
+          'environment' => 'production',
+          'admin_url' => 'https://REEMPLAZAR.invalid',
+          'installation_uid' => $secretOnce['installation_uid'],
+          'install_secret' => $secretOnce['install_secret'],
+          'channel' => $secretOnce['channel'] ?: 'pilot',
+          'modality' => $secretOnce['modality'] ?: 'web',
+          'approved_package_sha256' => '',
+          'state_dir' => '/RUTA_PRIVADA/state',
+          'keyring_path' => '/RUTA_PRIVADA/keyring.json',
+      ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    ?>
+    <textarea id="ucSecretTextarea" class="uc-secret-box" rows="12" readonly><?= e((string) $tplJson) ?></textarea>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
+      <button type="button" class="uc-btn uc-btn-primary" id="ucCopySecretBtn">Copiar configuración</button>
+      <button type="button" class="uc-btn uc-btn-ghost" data-uc-close-modal>Ya la guardé</button>
+    </div>
+  </div>
+</div>
+<?php endif; ?>
+
 <!-- MODAL CONFIRMACIÓN (sin confirm() nativo) -->
-<div class="uc-modal" id="ucConfirmModal" role="dialog" aria-modal="true">
+<div class="uc-modal" id="ucConfirmModal" role="dialog" aria-modal="true" aria-labelledby="ucConfirmTitle">
   <div class="uc-modal-box" style="max-width:420px;">
-    <div class="uc-modal-head"><h3>Confirmar acción</h3></div>
+    <div class="uc-modal-head"><h3 id="ucConfirmTitle">Confirmar acción</h3></div>
     <p id="ucConfirmText" style="margin:0 0 16px;"></p>
     <div style="display:flex;gap:8px;justify-content:flex-end;">
       <button type="button" class="uc-btn uc-btn-ghost" data-uc-close-modal>Cancelar</button>

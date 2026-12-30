@@ -99,6 +99,16 @@ $pdo->prepare('UPDATE uc_installation_updates SET compatibility_status = ?, comp
     ->execute([$compatStatus, $compatNote !== null ? substr($compatNote, 0, 255) : null, $instUid]);
 
 $revoked = $pdo->query("SELECT release_id FROM uc_releases WHERE status = 'revoked'")->fetchAll(PDO::FETCH_COLUMN);
+$currentJobStatus = null;
+$reportedJobUid = trim((string) ($data['current_job_uid'] ?? ''));
+if ($reportedJobUid !== '') {
+    $stCur = $pdo->prepare('SELECT state FROM uc_jobs WHERE job_uid = ? AND installation_uid = ? LIMIT 1');
+    $stCur->execute([$reportedJobUid, $instUid]);
+    $curVal = $stCur->fetchColumn();
+    if ($curVal !== false) {
+        $currentJobStatus = (string) $curVal;
+    }
+}
 $job = admin_uc_next_job_for_installation($pdo, $instUid);
 
 echo json_encode([
@@ -108,5 +118,6 @@ echo json_encode([
     'latest_release_notes' => $latestNotes,
     'compatibility_status' => $compatStatus,
     'revoked_releases' => array_values(array_map('strval', $revoked)),
+    'current_job_status' => $currentJobStatus,
     'job' => $job,
 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

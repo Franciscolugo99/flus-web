@@ -168,17 +168,123 @@ if (!function_exists('admin_uc_channels')) {
         $st->execute([$kid, $publicPem, $bits, $notes]);
     }
 
+    function admin_uc_validate_rel_path(string $path): void
+    {
+        if ($path === '' || strlen($path) > 240 || str_contains($path, "\0") || str_contains($path, '\\') || str_starts_with($path, '/')) {
+            throw new RuntimeException('Ruta no permitida dentro del paquete.');
+        }
+        if (preg_match('/^[A-Za-z]:/', $path) === 1 || preg_match('~^[A-Za-z0-9_][A-Za-z0-9_ ./-]*$~D', $path) !== 1) {
+            throw new RuntimeException("Caracteres o unidad no permitidos en ruta: {$path}");
+        }
+        foreach (explode('/', $path) as $seg) {
+            if ($seg === '' || $seg === '.' || $seg === '..' || trim($seg) !== $seg || str_ends_with($seg, '.')) {
+                throw new RuntimeException("Segmento inseguro en ruta: {$path}");
+            }
+            if (preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:[ .]|$)/i', $seg) === 1) {
+                throw new RuntimeException("Nombre reservado en ruta: {$path}");
+            }
+        }
+    }
+
+    function admin_uc_is_protected_path(string $relPath): bool
+    {
+        $p = strtolower($relPath);
+        $leaf = basename($p);
+        if (in_array($leaf, ['.htaccess', '.user.ini', 'php.ini', 'install.sql', 'config.php', 'config.local.php', 'config_arca.php', 'config_mp.php'], true)) {
+            return true;
+        }
+        if (preg_match('~^(?:storage|tmp|private|uploads|sessions|certificates|tests|qa-next|\.git|docs/recert|docs/audit)/~', $p) === 1) {
+            return true;
+        }
+        if (preg_match('~^public/(?:uploads|imgs|img/productos|install\.php|mp_qr_test\.php|license_cloud_mock\.php|api/license_cloud_mock\.php|HOTFIX_0\.11\.5\.txt)~', $p) === 1) {
+            return true;
+        }
+        if (preg_match('~^src/config(?:[._-].*)?\.php$~', $p) === 1 || preg_match('~\.(?:pem|key|dpapi|sql\.bak)$~', $p) === 1) {
+            return true;
+        }
+        return false;
+    }
+
     function admin_uc_register_package(PDO $pdo, string $zipPath, string $actor = 'admin'): array
     {
         admin_uc_ensure_schema($pdo);
         if (!is_file($zipPath)) {
             throw new RuntimeException('El archivo ZIP no existe.');
         }
+        $zipBytesCheck = (int) filesize($zipPath);
+        if ($zipBytesCheck <= 0 || $zipBytesCheck > 134217728) {
+            throw new RuntimeException('El paquete supera el límite máximo permitido (128 MB).');
+        }
         $zip = new ZipArchive();
         if ($zip->open($zipPath, ZipArchive::CHECKCONS) !== true) {
             throw new RuntimeException('El archivo ZIP está dañado o incompleto.');
         }
         try {
+            if ($zip->numFiles <= 0 || $zip->numFiles > 5000) {
+                throw new RuntimeException('Cantidad de archivos del paquete fuera de límite.');
+            }
+            $seen = [];
+            $totalUncomp = 0;
+            $payloadEntries = [];
+            $migrationEntries = [];
+            $hasReleaseJson = false;
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $stat = $zip->statIndex($i);
+                if (!is_array($stat)) {
+                    throw new RuntimeException('Entrada ilegible en el paquete ZIP.');
+                }
+                $name = (string) $stat['name'];
+                if (str_ends_with($name, '/')) {
+                    continue;
+                }
+                admin_uc_validate_rel_path($name);
+                $low = strtolower($name);
+                if (isset($seen[$low])) {
+                    throw new RuntimeException("Entrada duplicada en paquete: {$name}");
+                }
+                $seen[$low] = true;
+                if (((int) ($stat['encryption_method'] ?? 0)) !== 0) {
+                    throw new RuntimeException("Entrada cifrada no permitida: {$name}");
+                }
+                $opsys = 0;
+                $extAttr = 0;
+                if ($zip->getExternalAttributesIndex($i, $opsys, $extAttr) && $opsys === ZipArchive::OPSYS_UNIX) {
+                    if ((($extAttr >> 16) & 0170000) === 0120000) {
+                        throw new RuntimeException("Enlace simbólico prohibido: {$name}");
+                    }
+                }
+                $uncomp = (int) ($stat['size'] ?? 0);
+                $comp = max(1, (int) ($stat['comp_size'] ?? 0));
+                if ($uncomp < 0 || ($uncomp > 1048576 && ($uncomp / $comp) > 50.0)) {
+                    throw new RuntimeException("Compresión sospechosa en {$name}");
+                }
+                $totalUncomp += $uncomp;
+                if ($totalUncomp > 335544320) {
+                    throw new RuntimeException('Tamaño descomprimido excede el límite (320 MB).');
+                }
+                if ($name === 'RELEASE.json') {
+                    $hasReleaseJson = true;
+                } elseif (str_starts_with($name, 'payload/')) {
+                    $rel = substr($name, 8);
+                    admin_uc_validate_rel_path($rel);
+                    if (admin_uc_is_protected_path($rel)) {
+                        throw new RuntimeException("Ruta protegida no permitida en paquete: {$rel}");
+                    }
+                    $payloadEntries[$rel] = $name;
+                } elseif (str_starts_with($name, 'migrations/')) {
+                    $mf = substr($name, 11);
+                    admin_uc_validate_rel_path($mf);
+                    if (!str_ends_with(strtolower($mf), '.sql')) {
+                        throw new RuntimeException("Archivo de migración no SQL: {$mf}");
+                    }
+                    $migrationEntries[$mf] = $name;
+                } else {
+                    throw new RuntimeException("Entrada no permitida en paquete: {$name}");
+                }
+            }
+            if (!$hasReleaseJson) {
+                throw new RuntimeException('Falta RELEASE.json firmado dentro del paquete.');
+            }
             $rawRel = $zip->getFromName('RELEASE.json');
             if (!is_string($rawRel) || $rawRel === '') {
                 throw new RuntimeException('Falta RELEASE.json firmado dentro del paquete.');
@@ -199,8 +305,11 @@ if (!function_exists('admin_uc_channels')) {
                 throw new RuntimeException('Formato de paquete no soportado.');
             }
 
-            // Verificar hashes de archivos declarados dentro del ZIP
+            // Verificar hashes y conteos exactos de archivos declarados dentro del ZIP
             $filesMap = (array) ($m['files'] ?? []);
+            if (count($filesMap) !== count($payloadEntries)) {
+                throw new RuntimeException('Los archivos del ZIP no coinciden con el manifiesto.');
+            }
             foreach ($filesMap as $rel => $fMeta) {
                 $content = $zip->getFromName('payload/' . $rel);
                 if (!is_string($content)) {
@@ -212,6 +321,9 @@ if (!function_exists('admin_uc_channels')) {
                 }
             }
             $migs = (array) ($m['migrations'] ?? []);
+            if (count($migs) !== count($migrationEntries)) {
+                throw new RuntimeException('Las migraciones del ZIP no coinciden con el manifiesto.');
+            }
             foreach ($migs as $mm) {
                 $mf = (string) ($mm['file'] ?? '');
                 $mc = $zip->getFromName('migrations/' . $mf);
@@ -333,10 +445,10 @@ if (!function_exists('admin_uc_channels')) {
     {
         $pdo->prepare("UPDATE uc_releases SET status = 'revoked', revoked_reason = ?, revoked_at = NOW() WHERE release_id = ?")
             ->execute([$reason !== '' ? $reason : 'Revocada por administración', $releaseId]);
-        // Cancelar automáticamente todos los jobs pendientes o en espera de esta versión
+        // Cancelar automáticamente todos los jobs pendientes, en espera o descargando de esta versión
         $st = $pdo->prepare(
             "UPDATE uc_jobs SET state = 'cancelled', error_code = 'RELEASE_REVOKED', error_message = ?, completed_at = NOW()
-             WHERE release_id = ? AND state IN ('pending','waiting_schedule','waiting_cash_close')"
+             WHERE release_id = ? AND state IN ('pending','waiting_schedule','waiting_cash_close','downloading')"
         );
         $st->execute(['Versión revocada por ' . $actor, $releaseId]);
         $pdo->prepare("UPDATE uc_rollouts SET status = 'paused', paused_reason = 'RELEASE_REVOKED' WHERE release_id = ? AND status = 'active'")
@@ -481,6 +593,9 @@ if (!function_exists('admin_uc_channels')) {
         if (!$compat['compatible']) {
             throw new RuntimeException('Instalación incompatible: ' . implode('; ', $compat['reasons']));
         }
+        if ((int) ($inst['updates_paused'] ?? 0) === 1) {
+            throw new RuntimeException('Este comercio tiene las actualizaciones pausadas. Reanudalas antes de autorizar una nueva.');
+        }
 
         // Evitar jobs duplicados activos sobre la misma instalación
         $stDup = $pdo->prepare(
@@ -574,13 +689,21 @@ if (!function_exists('admin_uc_channels')) {
 
     function admin_uc_next_job_for_installation(PDO $pdo, string $installationUid): ?array
     {
+        $stPause = $pdo->prepare('SELECT updates_paused FROM uc_installation_updates WHERE installation_uid = ? LIMIT 1');
+        $stPause->execute([$installationUid]);
+        if ((int) $stPause->fetchColumn() === 1) {
+            return null;
+        }
         $st = $pdo->prepare(
             "SELECT j.*, r.status AS release_status, ro.status AS rollout_status, ro.max_concurrency, ro.pilot_first
              FROM uc_jobs j
              INNER JOIN uc_releases r ON r.release_id = j.release_id
              LEFT JOIN uc_rollouts ro ON ro.id = j.rollout_id
              WHERE j.installation_uid = ?
-               AND j.state IN ('pending','waiting_schedule','waiting_cash_close')
+               AND (
+                   j.state IN ('pending','waiting_schedule','waiting_cash_close')
+                   OR (j.state = 'downloading' AND j.updated_at < DATE_SUB(NOW(), INTERVAL 5 MINUTE))
+               )
              ORDER BY j.id ASC
              LIMIT 1"
         );
@@ -667,5 +790,77 @@ if (!function_exists('admin_uc_channels')) {
         // Limpieza ligera de nonces viejos (> 1 hora)
         $pdo->prepare('DELETE FROM uc_api_nonces WHERE request_ts < ?')->execute([time() - 3600]);
         return ['ok' => true, 'installation' => $inst];
+    }
+
+    function admin_uc_update_installation_settings(PDO $pdo, string $installationUid, array $settings): void
+    {
+        $channel = (string) ($settings['channel'] ?? 'lab');
+        if (!in_array($channel, admin_uc_channels(), true)) {
+            throw new RuntimeException('Canal inválido.');
+        }
+        $isPilot = !empty($settings['is_pilot']) ? 1 : 0;
+        $paused = !empty($settings['updates_paused']) ? 1 : 0;
+        $label = trim((string) ($settings['business_label'] ?? ''));
+        $clientId = isset($settings['client_id']) && (int) $settings['client_id'] > 0 ? (int) $settings['client_id'] : null;
+
+        if ($label !== '') {
+            $pdo->prepare('UPDATE uc_installation_updates SET business_label = ?, channel = ?, is_pilot = ?, updates_paused = ?, client_id = ? WHERE installation_uid = ?')
+                ->execute([substr($label, 0, 190), $channel, $isPilot, $paused, $clientId, $installationUid]);
+        } else {
+            $pdo->prepare('UPDATE uc_installation_updates SET channel = ?, is_pilot = ?, updates_paused = ?, client_id = ? WHERE installation_uid = ?')
+                ->execute([$channel, $isPilot, $paused, $clientId, $installationUid]);
+        }
+    }
+
+    function admin_uc_rotate_installation_secret(PDO $pdo, string $installationUid): array
+    {
+        $st = $pdo->prepare('SELECT installation_uid FROM uc_installation_updates WHERE installation_uid = ? LIMIT 1');
+        $st->execute([$installationUid]);
+        if (!$st->fetchColumn()) {
+            throw new RuntimeException('Instalación no encontrada.');
+        }
+        $newSecret = bin2hex(random_bytes(32));
+        $sealed = admin_uc_seal($installationUid, $newSecret);
+        $pdo->prepare('UPDATE uc_installation_updates SET install_secret = ?, install_secret_encrypted = 1 WHERE installation_uid = ?')
+            ->execute([$sealed, $installationUid]);
+        return ['installation_uid' => $installationUid, 'install_secret' => $newSecret];
+    }
+
+    function admin_uc_retry_job(PDO $pdo, string $jobUid, string $actor = 'admin'): array
+    {
+        $st = $pdo->prepare('SELECT * FROM uc_jobs WHERE job_uid = ? LIMIT 1');
+        $st->execute([$jobUid]);
+        $old = $st->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($old)) {
+            throw new RuntimeException('Trabajo no encontrado.');
+        }
+        if (!in_array((string) $old['state'], ['failed', 'cancelled', 'recovery_completed'], true)) {
+            throw new RuntimeException('Solo se pueden reintentar trabajos fallidos, cancelados o ya recuperados.');
+        }
+        return admin_uc_create_job(
+            $pdo,
+            (string) $old['installation_uid'],
+            (string) $old['release_id'],
+            (string) ($old['schedule_mode'] ?? 'after_cash_close'),
+            null,
+            $actor,
+            null,
+            ((int) ($old['is_pilot_step'] ?? 0) === 1)
+        );
+    }
+
+    function admin_uc_stale_jobs(PDO $pdo, int $minutes = 15): array
+    {
+        $mins = max(5, $minutes);
+        $st = $pdo->prepare(
+            "SELECT j.job_uid, j.installation_uid, j.target_version, j.state, j.updated_at, i.business_label
+             FROM uc_jobs j
+             LEFT JOIN uc_installation_updates i ON i.installation_uid = j.installation_uid
+             WHERE j.state IN ('downloading','verifying','preparing','backing_up','maintenance','migrating','reconciling','activating','verifying_health','recovering')
+               AND j.updated_at < DATE_SUB(NOW(), INTERVAL ? MINUTE)
+             ORDER BY j.updated_at ASC"
+        );
+        $st->execute([$mins]);
+        return $st->fetchAll(PDO::FETCH_ASSOC);
     }
 }
