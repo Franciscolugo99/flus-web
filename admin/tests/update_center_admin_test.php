@@ -17,6 +17,8 @@ if (PHP_SAPI !== 'cli') {
     exit(2);
 }
 
+putenv('FLUS_ADMIN_ENV=testing');
+putenv('FLUS_UC_MASTER_KEY=' . base64_encode(random_bytes(32)));
 $adminDir = dirname(__DIR__);
 require_once $adminDir . '/includes/helpers.php';
 require_once $adminDir . '/includes/update-center.php';
@@ -24,6 +26,7 @@ require_once $adminDir . '/includes/update-center.php';
 if (!function_exists('admin_config')) {
     function admin_config(string $key, $default = null)
     {
+        if ($key === 'env') return 'testing';
         if ($key === 'update_center') {
             return ['packages_dir' => $GLOBALS['__uc_test_pkgs']];
         }
@@ -91,6 +94,20 @@ try {
 
     // 2. Provisionar 3 comercios: piloto LAB, no-piloto LAB, comercio STABLE
     $p1 = admin_uc_provision_installation($pdo, 'inst_pilot', 'Kiosco Piloto', 'web', 'lab', true);
+    $saved = $pdo->query("SELECT * FROM uc_installation_updates WHERE installation_uid='inst_pilot'")->fetch(PDO::FETCH_ASSOC);
+    $check($saved['install_secret'] !== $p1['install_secret'] && admin_uc_unseal($saved) === $p1['install_secret'], 'Secreto cifrado y recuperable');
+    $original = getenv('FLUS_UC_MASTER_KEY');
+    foreach (['missing', 'wrong', 'different_uid','plaintext'] as $case) {
+        $row = $saved;
+        if ($case === 'missing') putenv('FLUS_UC_MASTER_KEY');
+        if ($case === 'wrong') putenv('FLUS_UC_MASTER_KEY=' . base64_encode(random_bytes(32)));
+        if ($case === 'different_uid') $row['installation_uid'] = 'otra';
+        if ($case === 'plaintext') $row['install_secret_encrypted'] = 0;
+        $blocked = false;
+        try { admin_uc_unseal($row); } catch (RuntimeException $e) { $blocked = true; }
+        putenv('FLUS_UC_MASTER_KEY=' . $original);
+        $check($blocked, 'Protección de credencial: ' . $case);
+    }
     $p2 = admin_uc_provision_installation($pdo, 'inst_norm', 'Ferreteria LAB', 'web', 'lab', false);
     $p3 = admin_uc_provision_installation($pdo, 'inst_stab', 'Comercio Estable', 'web', 'stable', false);
     $pdo->exec("UPDATE uc_installation_updates SET commercial_version='1.4.0-rc.1', php_version='8.2.12', mariadb_version='11.4.14-MariaDB', schema_provenance='FRESH_BASELINE'");

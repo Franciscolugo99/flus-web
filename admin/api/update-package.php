@@ -43,11 +43,16 @@ if (!$compat['compatible']) {
     echo json_encode(['ok' => false, 'error' => 'INSTALLATION_NOT_AUTHORIZED', 'reasons' => $compat['reasons']]);
     exit;
 }
-if ($jobUid !== '') {
+if ($jobUid === '') {
+    header('Content-Type: application/json; charset=utf-8');
+    http_response_code(403);
+    echo json_encode(['ok' => false, 'error' => 'JOB_REQUIRED']);
+    exit;
+} else {
     $stJ = $pdo->prepare('SELECT id, state FROM uc_jobs WHERE job_uid = ? AND installation_uid = ? AND release_id = ? LIMIT 1');
     $stJ->execute([$jobUid, $instUid, $releaseId]);
     $jr = $stJ->fetch(PDO::FETCH_ASSOC);
-    if (!is_array($jr) || $jr['state'] === 'cancelled') {
+    if (!is_array($jr) || !in_array($jr['state'], ['pending','waiting_cash_close','downloading'], true)) {
         header('Content-Type: application/json; charset=utf-8');
         http_response_code(403);
         echo json_encode(['ok' => false, 'error' => 'JOB_NOT_AUTHORIZED']);

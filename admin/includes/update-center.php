@@ -37,12 +37,20 @@ if (!function_exists('admin_uc_channels')) {
     function admin_uc_packages_dir(): string
     {
         $cfg = (array) admin_config('update_center', []);
-        $custom = trim((string) ($cfg['packages_dir'] ?? ''));
-        $dir = $custom !== '' ? $custom : (dirname(__DIR__) . '/storage/uc_packages');
+        $custom = trim((string) ($cfg['packages_dir'] ?? (getenv('FLUS_UC_PACKAGES') ?: '')));
+        if ($custom === '') {
+            throw new RuntimeException('Configurá un repositorio privado de paquetes fuera del sitio.');
+        }
+        $dir = $custom;
         if (!is_dir($dir)) {
             @mkdir($dir, 0700, true);
         }
-        return $dir;
+        $path = realpath($dir);
+        $root = realpath(dirname(__DIR__, 2));
+        if (!$path || !$root || str_starts_with(strtolower($path . DIRECTORY_SEPARATOR), strtolower($root . DIRECTORY_SEPARATOR))) {
+            throw new RuntimeException('El repositorio debe estar fuera del sitio.');
+        }
+        return $path;
     }
 
     function admin_uc_ensure_schema(PDO $pdo): bool
@@ -181,6 +189,12 @@ if (!function_exists('admin_uc_channels')) {
             }
             $ver = admin_uc_verify_envelope($pdo, $envelope, 'release');
             $m = $ver['payload'];
+            if (admin_config('env', 'production') !== 'testing'
+                && (!preg_match('/^prod-[A-Za-z0-9._-]+$/D', $ver['kid'])
+                    || !in_array($m['channel'] ?? '', ['pilot', 'stable'], true)
+                    || !hash_equals((string)(admin_config('update_center', [])['approved_package_sha256'] ?? (getenv('FLUS_UC_APPROVED_SHA256') ?: '')), (string)hash_file('sha256', $zipPath)))) {
+                throw new RuntimeException('Paquete no aprobado para distribución.');
+            }
             if (($m['format'] ?? '') !== 'flus-update-package/2') {
                 throw new RuntimeException('Formato de paquete no soportado.');
             }
@@ -213,13 +227,26 @@ if (!function_exists('admin_uc_channels')) {
         $releaseId = (string) $m['release_id'];
         $zipSha = (string) hash_file('sha256', $zipPath);
         $zipBytes = (int) filesize($zipPath);
-        $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', $releaseId) . '.zip';
+        $safeName = $zipSha . '.zip';
         $destZip = admin_uc_packages_dir() . '/' . $safeName;
-        if (realpath($zipPath) !== realpath($destZip)) {
-            if (!@copy($zipPath, $destZip)) {
-                throw new RuntimeException('No se pudo almacenar el paquete en el repositorio privado.');
+        $known = $pdo->prepare('SELECT zip_sha256 FROM uc_releases WHERE release_id = ?');
+        $known->execute([$releaseId]);
+        $prior = $known->fetchColumn();
+        if ($prior !== false && !hash_equals((string)$prior, $zipSha)) {
+            throw new RuntimeException('Esa versión ya corresponde a otro paquete.');
+        }
+        if (!is_file($destZip)) {
+            $temp = tempnam(dirname($destZip), 'uc_');
+            try {
+                if (!$temp || !copy($zipPath, $temp) || hash_file('sha256', $temp) !== $zipSha || !rename($temp, $destZip)) {
+                    throw new RuntimeException('No se pudo almacenar el paquete verificado.');
+                }
+            } finally {
+                if ($temp && is_file($temp)) unlink($temp);
             }
-            @chmod($destZip, 0600);
+        }
+        if (hash_file('sha256', $destZip) !== $zipSha) {
+            throw new RuntimeException('El paquete guardado no coincide.');
         }
 
         $initChannel = (string) $m['channel'];
@@ -364,6 +391,51 @@ if (!function_exists('admin_uc_channels')) {
         ];
     }
 
+    // Clave de 32 bytes en base64, separada de la BD y del árbol publicado.
+    function admin_uc_master_key(): string
+    {
+        $encoded = getenv('FLUS_UC_MASTER_KEY');
+        if (!$encoded) {
+            $path = (string)(admin_config('update_center', [])['master_key_file'] ?? '');
+            $encoded = $path !== '' && is_readable($path) ? trim((string)file_get_contents($path)) : '';
+        }
+        $key = base64_decode($encoded, true);
+        if ($key === false || strlen($key) !== 32) {
+            throw new RuntimeException('Clave privada del centro de actualizaciones no disponible.');
+        }
+        return $key;
+    }
+
+    function admin_uc_seal(string $uid, string $secret): string
+    {
+        // 12 + 16 + 64 bytes -> 124 en base64, más el prefijo en VARCHAR(128).
+        if (strlen($secret) < 24 || strlen($secret) > 64) {
+            throw new RuntimeException('Longitud de secreto no admitida.');
+        }
+        $iv = random_bytes(12);
+        $cipher = openssl_encrypt($secret, 'aes-256-gcm', admin_uc_master_key(), OPENSSL_RAW_DATA, $iv, $tag, 'uc:v1:' . $uid, 16);
+        if ($cipher === false) {
+            throw new RuntimeException('No se pudo proteger la instalación.');
+        }
+        return 'v1:' . base64_encode($iv . $tag . $cipher);
+    }
+
+    function admin_uc_unseal(array $row): string
+    {
+        $sealed = (string)$row['install_secret'];
+        $data = base64_decode(substr($sealed, 3), true);
+        if ((int)$row['install_secret_encrypted'] !== 1 || !str_starts_with($sealed, 'v1:')
+            || $data === false || strlen($data) < 52 || strlen($data) > 92) {
+            throw new RuntimeException('Se requiere migración de credenciales.');
+        }
+        $value = openssl_decrypt(substr($data, 28), 'aes-256-gcm', admin_uc_master_key(), OPENSSL_RAW_DATA,
+            substr($data, 0, 12), substr($data, 12, 16), 'uc:v1:' . $row['installation_uid']);
+        if ($value === false) {
+            throw new RuntimeException('No se pudo recuperar la credencial.');
+        }
+        return $value;
+    }
+
     function admin_uc_provision_installation(
         PDO $pdo,
         string $installationUid,
@@ -374,13 +446,12 @@ if (!function_exists('admin_uc_channels')) {
         ?string $secretPlain = null
     ): array {
         admin_uc_ensure_schema($pdo);
-        $secret = ($secretPlain !== null && strlen($secretPlain) >= 24) ? $secretPlain : bin2hex(random_bytes(32));
+        $secret = $secretPlain ?? bin2hex(random_bytes(32));
         $st = $pdo->prepare(
             'INSERT INTO uc_installation_updates (installation_uid, business_label, modality, channel, install_secret, install_secret_encrypted, is_pilot)
-             VALUES (?, ?, ?, ?, ?, 0, ?)
-             ON DUPLICATE KEY UPDATE business_label = VALUES(business_label), modality = VALUES(modality), channel = VALUES(channel), is_pilot = VALUES(is_pilot)'
+             VALUES (?, ?, ?, ?, ?, 1, ?)'
         );
-        $st->execute([$installationUid, $businessLabel, $modality, $channel, $secret, $isPilot ? 1 : 0]);
+        $st->execute([$installationUid, $businessLabel, $modality, $channel, admin_uc_seal($installationUid, $secret), $isPilot ? 1 : 0]);
         return ['installation_uid' => $installationUid, 'install_secret' => $secret, 'channel' => $channel, 'modality' => $modality];
     }
 
@@ -576,7 +647,12 @@ if (!function_exists('admin_uc_channels')) {
         if (!is_array($inst)) {
             return ['ok' => false, 'http' => 401, 'error' => 'UNKNOWN_INSTALLATION'];
         }
-        $secret = (string) $inst['install_secret'];
+        try {
+            $secret = admin_uc_unseal($inst);
+            unset($inst['install_secret']);
+        } catch (RuntimeException $e) {
+            return ['ok' => false, 'http' => 503, 'error' => 'INSTALLATION_KEY_UNAVAILABLE'];
+        }
         $expected = admin_uc_hmac_request($secret, $method, $signPath, $ts, $nonce, $rawBody);
         if (!hash_equals($expected, $sig)) {
             return ['ok' => false, 'http' => 401, 'error' => 'INVALID_HMAC_SIGNATURE'];
