@@ -109,7 +109,7 @@ if ($reportedJobUid !== '') {
         $currentJobStatus = (string) $curVal;
     }
 }
-$job = admin_uc_next_job_for_installation($pdo, $instUid);
+$job = admin_uc_claim_job_for_installation($pdo, $instUid);
 
 echo json_encode([
     'ok' => true,

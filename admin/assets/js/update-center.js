@@ -146,20 +146,26 @@
   });
 
   // Botón copiar secreto una sola vez
-  const copyBtn = document.getElementById('ucCopySecretBtn');
-  const secretBox = document.getElementById('ucSecretTextarea');
-  if (copyBtn && secretBox) {
-    copyBtn.addEventListener('click', async () => {
+  function enableCopy(buttonId, fieldId, message) {
+    const btn = document.getElementById(buttonId);
+    const field = document.getElementById(fieldId);
+    const status = document.getElementById('ucCopyStatus');
+    if (!btn || !field || !status) return;
+    btn.addEventListener('click', async () => {
+      let copied = false;
       try {
-        await navigator.clipboard.writeText(secretBox.value);
-        copyBtn.textContent = 'Copiado ✓';
-      } catch (_e) {
-        secretBox.select();
-        document.execCommand('copy');
-        copyBtn.textContent = 'Copiado ✓';
+        await navigator.clipboard.writeText(field.value);
+        copied = true;
+      } catch (_) {
+        field.focus();
+        field.select();
+        try { copied = document.execCommand('copy'); } catch (_) {}
       }
+      status.textContent = copied ? message : 'Seleccionamos el texto. Copialo manualmente.';
     });
   }
+  enableCopy('ucCopyKeyBtn', 'ucSecretValue', 'Clave copiada.');
+  enableCopy('ucCopySecretBtn', 'ucSecretTextarea', 'Plantilla copiada. Completá los datos antes de usarla.');
 
   // Modal de confirmación sin alert/confirm nativo
   const confirmModal = document.getElementById('ucConfirmModal');

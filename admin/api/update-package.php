@@ -28,6 +28,36 @@ if ((int) ($inst['updates_paused'] ?? 0) === 1) {
     echo json_encode(['ok' => false, 'error' => 'INSTALLATION_PAUSED']);
     exit;
 }
+// Signed, non-cacheable activation check. Bind the response to this exact job and archive.
+if ($method === 'POST') {
+    header('Content-Type: application/json; charset=utf-8');
+    $req = json_decode($raw, true);
+    if (!is_array($req) || ($req['action'] ?? '') !== 'authorize_activation'
+        || !is_string($req['challenge'] ?? null) || !preg_match('/^[a-f0-9]{32}$/D', $req['challenge'])) {
+        http_response_code(400);
+        echo json_encode(['ok' => false, 'error' => 'INVALID_ACTIVATION_REQUEST']);
+        exit;
+    }
+    $stmt = $pdo->prepare(
+        "SELECT r.* FROM uc_jobs j
+         JOIN uc_releases r ON r.release_id=j.release_id
+         JOIN uc_installation_updates i ON i.installation_uid=j.installation_uid
+         LEFT JOIN uc_rollouts ro ON ro.id=j.rollout_id
+         WHERE j.installation_uid=? AND j.job_uid=? AND j.release_id=? AND j.package_sha256=?
+           AND i.updates_paused=0 AND r.status='published'
+           AND j.state IN ('migrating','reconciling')
+           AND (j.rollout_id IS NULL OR ro.status='active') LIMIT 1"
+    );
+    $stmt->execute([$instUid, $req['job_uid'] ?? null, $req['release_id'] ?? null, $req['sha256'] ?? null]);
+    $rel = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$rel || !admin_uc_evaluate_compatibility($inst, $rel)['compatible']) {
+        http_response_code(403);
+        echo json_encode(['ok' => false, 'error' => 'ACTIVATION_NOT_AUTHORIZED']);
+        exit;
+    }
+    echo json_encode(['ok' => true, 'challenge' => $req['challenge']]);
+    exit;
+}
 $releaseId = trim((string) ($_GET['release_id'] ?? ''));
 $jobUid = trim((string) ($_GET['job_uid'] ?? ''));
 

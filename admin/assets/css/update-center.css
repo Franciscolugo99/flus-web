@@ -295,12 +295,24 @@ html[data-theme="light"] .uc-badge-gray { color: #334155; }
   text-decoration: none;
 }
 
+.uc-btn.uc-btn-primary:disabled {
+  background: var(--bg-elevated, #272d3b);
+  color: var(--text-secondary, #929bad);
+  border: 1px solid var(--border, #454b5d);
+  cursor: not-allowed;
+  box-shadow: none;
+  transform: none;
+}
+@media (max-width: 640px) {
+  body:has(.uc-tabs) .topbar { position: static; }
+  .uc-tabs { scroll-margin-top: var(--topbar-h, 64px); }
+}
 .uc-btn-primary {
   background: var(--accent, #00c896);
   color: #041510;
 }
 
-.uc-btn-primary:hover {
+.uc-btn-primary:hover:not(:disabled) {
   background: var(--accent-dim, #00a87a);
   color: #041510;
 }

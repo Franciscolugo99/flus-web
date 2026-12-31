@@ -723,9 +723,13 @@ if (!function_exists('admin_uc_channels')) {
             $rid = (int) $job['rollout_id'];
             $maxC = max(1, (int) ($job['max_concurrency'] ?? 1));
             $stAct = $pdo->prepare(
-                "SELECT COUNT(*) FROM uc_jobs WHERE rollout_id = ? AND state IN ('downloading','verifying','preparing','backing_up','maintenance','migrating','reconciling','activating','verifying_health','recovering')"
+                "SELECT COUNT(*) FROM uc_jobs j
+                 LEFT JOIN uc_installation_updates i ON i.installation_uid = j.installation_uid
+                 WHERE j.rollout_id = ? AND j.job_uid <> ?
+                   AND NOT (j.state = 'downloading' AND COALESCE(i.updates_paused,0) = 1)
+                   AND j.state IN ('downloading','verifying','checking_compatibility','preparing','backing_up','maintenance','migrating','reconciling','activating','verifying_health','recovering')"
             );
-            $stAct->execute([$rid]);
+            $stAct->execute([$rid, $job['job_uid']]);
             if ((int) $stAct->fetchColumn() >= $maxC) {
                 return null;
             }
@@ -745,8 +749,71 @@ if (!function_exists('admin_uc_channels')) {
             'version' => (string) $job['target_version'],
             'package_sha256' => (string) $job['package_sha256'],
             'schedule_mode' => (string) $job['schedule_mode'],
-            'scheduled_for' => $job['scheduled_for'] ?? null,
+            'scheduled_for' => empty($job['scheduled_for']) ? null
+                : (new DateTimeImmutable((string) $job['scheduled_for'], new DateTimeZone(date_default_timezone_get())))->format(DATE_ATOM),
         ];
+    }
+
+    // Only the authenticated check-in issues a reservation. Other callers can inspect eligibility.
+    function admin_uc_claim_job_for_installation(PDO $pdo, string $installationUid): ?array
+    {
+        $candidate = admin_uc_next_job_for_installation($pdo, $installationUid);
+        if ($candidate === null) {
+            return null;
+        }
+        $lookup = $pdo->prepare('SELECT rollout_id FROM uc_jobs WHERE job_uid = ? AND installation_uid = ?');
+        $lookup->execute([$candidate['job_uid'], $installationUid]);
+        $rid = $lookup->fetchColumn();
+        if ($rid === false) {
+            return null;
+        }
+        if (!$rid) {
+            return $candidate; // Standalone jobs have no rollout capacity to allocate.
+        }
+
+        // The first consistent read must occur AFTER the rollout mutex is acquired.
+        // Starting a new transaction avoids reusing an older REPEATABLE READ snapshot.
+        if ($pdo->inTransaction()) {
+            throw new LogicException('La asignación requiere una transacción propia.');
+        }
+        $pdo->beginTransaction();
+        try {
+            $lock = $pdo->prepare('SELECT status FROM uc_rollouts WHERE id = ? FOR UPDATE');
+            $lock->execute([$rid]);
+            if ($lock->fetchColumn() !== 'active') {
+                return null;
+            }
+            $lock = $pdo->prepare('SELECT updates_paused FROM uc_installation_updates WHERE installation_uid = ? FOR UPDATE');
+            $lock->execute([$installationUid]);
+            if ((string)$lock->fetchColumn() !== '0') {
+                return null;
+            }
+            $lock = $pdo->prepare('SELECT id FROM uc_jobs WHERE job_uid = ? AND installation_uid = ? AND rollout_id = ? FOR UPDATE');
+            $lock->execute([$candidate['job_uid'], $installationUid, $rid]);
+            $id = $lock->fetchColumn();
+            if (!$id) {
+                return null;
+            }
+            $job = admin_uc_next_job_for_installation($pdo, $installationUid);
+            if ($job === null || $candidate['job_uid'] !== $job['job_uid']) {
+                return null;
+            }
+            $claim = $pdo->prepare(
+                "UPDATE uc_jobs SET state='downloading', updated_at=NOW()
+                 WHERE id=? AND (state IN ('pending','waiting_schedule','waiting_cash_close')
+                 OR (state='downloading' AND updated_at < DATE_SUB(NOW(), INTERVAL 5 MINUTE)))"
+            );
+            $claim->execute([$id]);
+            if ($claim->rowCount() !== 1) {
+                return null;
+            }
+            $pdo->commit();
+            return $job;
+        } finally {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        }
     }
 
     function admin_uc_verify_agent_request(PDO $pdo, string $method, string $signPath, string $rawBody): array

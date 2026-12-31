@@ -411,7 +411,7 @@ require_once __DIR__ . '/includes/layout-header.php';
                 <strong><?= e($in['business_label']) ?></strong>
                 <div class="uc-muted">
                   <?= e(ucfirst((string) $in['modality'])) ?> · <?= e($channelLabels[$in['channel']] ?? $in['channel']) ?>
-                  <?php if ((int) $in['is_pilot'] === 1): ?> · <span class="uc-badge uc-badge-info">Piloto</span><?php endif; ?>
+                  <?php if ((int) $in['is_pilot'] === 1 && $in['channel'] !== 'pilot'): ?> · <span class="uc-badge uc-badge-info">Piloto</span><?php endif; ?>
                   <?php if ($isPaused): ?> · <span class="uc-badge uc-badge-warn">Pausado</span><?php endif; ?>
                 </div>
               </td>
@@ -438,7 +438,7 @@ require_once __DIR__ . '/includes/layout-header.php';
                         data-label="<?= e($in['business_label']) ?>"
                         data-current="<?= e($in['commercial_version'] ?: '—') ?>"
                         data-open-cash="<?= (int) $in['open_cash_sessions'] ?>"
-                        <?= $isPaused ? 'disabled title="Reanudá las actualizaciones para este comercio"' : '' ?>>
+                        <?= $isPaused ? 'disabled title="Reanudá las actualizaciones para este comercio"' : ($availVer === null ? 'disabled title="Sin versiones compatibles más recientes"' : '') ?>>
                   Actualizar
                 </button>
                 <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm"
@@ -717,7 +717,7 @@ require_once __DIR__ . '/includes/layout-header.php';
         <div class="uc-field"><label>Canal</label><select name="channel"><?php foreach ($channelLabels as $ck => $cl): ?><option value="<?= e($ck) ?>"><?= e($cl) ?></option><?php endforeach; ?></select></div>
       </div>
       <label style="font-size:13px;"><input type="checkbox" name="is_pilot" value="1"> Marcar como comercio piloto</label>
-      <p class="uc-muted" style="margin:0;">La credencial privada se genera cifrada (AES-256-GCM) y se muestra una única vez para copiarla al archivo privado del agente.</p>
+      <p class="uc-muted" style="margin:0;">La clave de conexión se muestra una sola vez. Guardala en un lugar seguro.</p>
       <div style="display:flex;gap:8px;justify-content:flex-end;">
         <button type="button" class="uc-btn uc-btn-ghost" data-uc-close-modal>Cancelar</button>
         <button type="submit" class="uc-btn uc-btn-primary">Registrar comercio</button>
@@ -788,7 +788,7 @@ require_once __DIR__ . '/includes/layout-header.php';
       <h3 id="ucSecretTitle"><?= e($secretOnce['title']) ?></h3>
       <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-close-modal>Cerrar</button>
     </div>
-    <p class="uc-muted" style="margin:0 0 10px;">Copiá esta plantilla en <code>agent.json</code> fuera de <code>public/</code>. Esta credencial se cifra en la base y <strong>no volverá a mostrarse</strong>.</p>
+    <p class="uc-muted" style="margin:0 0 10px;">Si el comercio ya está conectado, copiá solo la clave y reemplazá el valor de <code>install_secret</code>. Para una instalación nueva, completá la plantilla y guardala como <code>agent.json</code> fuera de la carpeta pública. <strong>La clave se muestra una sola vez.</strong></p>
     <?php
       $tplJson = json_encode([
           'environment' => 'production',
@@ -800,11 +800,19 @@ require_once __DIR__ . '/includes/layout-header.php';
           'approved_package_sha256' => '',
           'state_dir' => '/RUTA_PRIVADA/state',
           'keyring_path' => '/RUTA_PRIVADA/keyring.json',
+          'db' => ['host' => 'localhost', 'port' => 3306, 'name' => '', 'user' => '', 'pass' => ''],
       ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     ?>
-    <textarea id="ucSecretTextarea" class="uc-secret-box" rows="12" readonly><?= e((string) $tplJson) ?></textarea>
+    <label for="ucSecretValue">Clave de conexión</label>
+    <input id="ucSecretValue" class="uc-secret-box" style="box-sizing:border-box;margin:8px 0" readonly value="<?= e($secretOnce['install_secret']) ?>">
+    <button type="button" class="uc-btn uc-btn-primary" id="ucCopyKeyBtn">Copiar solo la clave</button>
+    <details><summary>Instalación nueva · completar dirección, rutas, paquete y base de datos</summary>
+    <textarea aria-label="Plantilla de conexión" id="ucSecretTextarea"  class="uc-secret-box" style="box-sizing:border-box;margin:8px 0" rows="12" readonly><?= e((string) $tplJson) ?></textarea>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
-      <button type="button" class="uc-btn uc-btn-primary" id="ucCopySecretBtn">Copiar configuración</button>
+      <button type="button" class="uc-btn uc-btn-primary" id="ucCopySecretBtn">Copiar plantilla de agent.json</button>
+    </div></details>
+    <div role="status" id="ucCopyStatus"></div>
+    <div style="text-align:right">
       <button type="button" class="uc-btn uc-btn-ghost" data-uc-close-modal>Ya la guardé</button>
     </div>
   </div>
