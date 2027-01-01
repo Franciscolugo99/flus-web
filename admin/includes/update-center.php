@@ -60,19 +60,230 @@ if (!function_exists('admin_uc_channels')) {
             return true;
         }
         $sqlPath = dirname(__DIR__) . '/database/update_center.sql';
-        if (!is_file($sqlPath)) {
-            return false;
-        }
-        $sql = (string) file_get_contents($sqlPath);
-        foreach (explode(';', $sql) as $stmt) {
-            $t = trim($stmt);
-            if ($t === '') {
-                continue;
+        if (is_file($sqlPath)) {
+            $sql = (string) file_get_contents($sqlPath);
+            foreach (explode(';', $sql) as $stmt) {
+                $t = trim($stmt);
+                if ($t === '') {
+                    continue;
+                }
+                $pdo->exec($t);
             }
-            $pdo->exec($t);
+        }
+        // Migración aditiva idempotente (MariaDB 10.4 / 10.11 / 11.4)
+        $alters = [
+            'ALTER TABLE uc_installation_updates ADD COLUMN IF NOT EXISTS agent_capabilities_json TEXT DEFAULT NULL',
+            'ALTER TABLE uc_jobs ADD COLUMN IF NOT EXISTS preserve_open_cash TINYINT(1) NOT NULL DEFAULT 0',
+        ];
+        foreach ($alters as $alt) {
+            try {
+                $pdo->exec($alt);
+            } catch (Throwable $e) {
+                $msg = $e->getMessage();
+                if (!str_contains($msg, 'Duplicate column') && !str_contains($msg, "doesn't exist")) {
+                    throw $e;
+                }
+            }
         }
         $ready = true;
         return true;
+    }
+
+    function admin_uc_parse_capabilities(array $inst): array
+    {
+        $raw = $inst['agent_capabilities_json'] ?? null;
+        $decoded = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
+        if (!is_array($decoded)) {
+            $decoded = [];
+        }
+        return [
+            'supports_open_cash_files_only' => !empty($decoded['supports_open_cash_files_only']),
+            'supports_open_cash_compat_migrations' => !empty($decoded['supports_open_cash_compat_migrations']),
+            'supports_dynamic_job_auth' => !empty($decoded['supports_dynamic_job_auth']),
+            'max_protocol_minor' => max(0, (int) ($decoded['max_protocol_minor'] ?? 0)),
+        ];
+    }
+
+    function admin_uc_release_policy(): array
+    {
+        $cfg = (array) admin_config('update_center', []);
+        $pinnedSingle = trim((string) ($cfg['approved_package_sha256'] ?? (getenv('FLUS_UC_APPROVED_SHA256') ?: '')));
+        $pinnedList = [];
+        if ($pinnedSingle !== '') {
+            $pinnedList[] = strtolower($pinnedSingle);
+        }
+        if (isset($cfg['approved_package_sha256_list']) && is_array($cfg['approved_package_sha256_list'])) {
+            foreach ($cfg['approved_package_sha256_list'] as $h) {
+                $hs = strtolower(trim((string) $h));
+                if ($hs !== '') {
+                    $pinnedList[] = $hs;
+                }
+            }
+        }
+        $pinnedList = array_values(array_unique($pinnedList));
+        $policy = trim((string) ($cfg['release_policy'] ?? ''));
+        if ($policy === '') {
+            $policy = $pinnedList !== [] ? 'pinned_sha256' : 'unconfigured';
+        }
+        $allowedChannels = ['pilot', 'stable'];
+        if (isset($cfg['allowed_prod_channels']) && is_array($cfg['allowed_prod_channels']) && $cfg['allowed_prod_channels'] !== []) {
+            $allowedChannels = array_values(array_intersect(
+                array_map(static fn($c): string => strtolower(trim((string) $c)), $cfg['allowed_prod_channels']),
+                admin_uc_channels()
+            ));
+        }
+        return [
+            'policy' => $policy,
+            'allowed_prod_channels' => $allowedChannels,
+            'pinned_hashes' => $pinnedList,
+        ];
+    }
+
+    function admin_uc_release_metadata(array $rel): array
+    {
+        $strategy = (string) ($rel['update_strategy'] ?? 'A_FILES_ONLY');
+        $migsCount = max(0, (int) ($rel['migrations_count'] ?? 0));
+        $filesCount = max(0, (int) ($rel['files_count'] ?? 0));
+        $allowOpenCash = !empty($rel['allow_open_cash']);
+        $requiresMaintenance = true;
+        $estSec = ($strategy === 'A_FILES_ONLY' && $migsCount === 0) ? 10 : ($migsCount > 0 ? 45 : 25);
+        $estLabel = $estSec <= 15 ? '5–15 seg' : ($estSec <= 35 ? '20–40 seg' : '30–90 seg');
+        return [
+            'update_strategy' => $strategy,
+            'allow_open_cash' => $allowOpenCash,
+            'requires_maintenance' => $requiresMaintenance,
+            'estimated_downtime_sec' => $estSec,
+            'estimated_downtime_label' => $estLabel,
+            'files_count' => $filesCount,
+            'migrations_count' => $migsCount,
+            'php_min' => (string) ($rel['php_min'] ?? '8.2.0'),
+            'mariadb_min' => (string) ($rel['mariadb_min'] ?? '10.4.0'),
+        ];
+    }
+
+    function admin_uc_human_error(?string $errorCode, ?string $rawMessage = null): string
+    {
+        $code = strtoupper(trim((string) $errorCode));
+        $map = [
+            'CANCELLED_BY_ADMIN' => 'Cancelada desde administración antes de aplicar cambios.',
+            'RELEASE_REVOKED' => 'Cancelada automáticamente porque la versión fue revocada.',
+            'RELEASE_WITHDRAWN' => 'Cancelada automáticamente porque la versión fue retirada.',
+            'INVALID_SIGNATURE' => 'La firma digital del paquete no es válida. No se aplicó ningún cambio.',
+            'DOWNLOAD_SHA_MISMATCH' => 'La descarga no coincidió con el hash esperado y fue descartada.',
+            'DOWNLOAD_FAILED' => 'No se pudo completar la descarga; se reintentará en el próximo ciclo.',
+            'BACKUP_FAILED' => 'No se pudo crear el respaldo previo. El comercio sigue en la versión anterior.',
+            'MIGRATION_FAILED' => 'Falló una actualización de base de datos. Se activó la recuperación automática.',
+            'HEALTH_CHECK_FAILED' => 'La verificación posterior falló. Se revirtió a la versión anterior.',
+            'OPEN_CASH_SESSION' => 'Hay una caja abierta; se esperará al cierre del turno.',
+            'PILOT_BASE_REQUIRED' => 'El paquete contiene archivos fuera del alcance piloto permitido.',
+            'RECOVERY_COMPLETED' => 'Se restauró la versión anterior correctamente.',
+        ];
+        if ($code !== '' && isset($map[$code])) {
+            return $map[$code];
+        }
+        $clean = trim((string) $rawMessage);
+        if ($clean !== '' && strlen($clean) <= 180) {
+            return $clean;
+        }
+        return $code !== '' ? "Requiere revisión ({$code})." : '';
+    }
+
+    function admin_uc_rollout_summary(PDO $pdo, int $rolloutId): array
+    {
+        $st = $pdo->prepare('SELECT state, COUNT(*) AS c FROM uc_jobs WHERE rollout_id = ? GROUP BY state');
+        $st->execute([$rolloutId]);
+        $out = ['total' => 0, 'completed' => 0, 'running' => 0, 'waiting' => 0, 'failed' => 0, 'cancelled' => 0];
+        $runningStates = ['downloading','verifying','checking_compatibility','preparing','backing_up','maintenance','migrating','reconciling','activating','verifying_health','recovering'];
+        $waitingStates = ['pending','waiting_schedule','waiting_cash_close'];
+        $failedStates = ['failed','intervention_required'];
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $state = (string) $row['state'];
+            $c = (int) $row['c'];
+            $out['total'] += $c;
+            if (in_array($state, ['completed', 'recovery_completed'], true)) {
+                $out['completed'] += $c;
+            } elseif (in_array($state, $runningStates, true)) {
+                $out['running'] += $c;
+            } elseif (in_array($state, $waitingStates, true)) {
+                $out['waiting'] += $c;
+            } elseif (in_array($state, $failedStates, true)) {
+                $out['failed'] += $c;
+            } elseif ($state === 'cancelled') {
+                $out['cancelled'] += $c;
+            }
+        }
+        return $out;
+    }
+
+    function admin_uc_ux_stages(): array
+    {
+        return [
+            ['key' => 'scheduled', 'label' => 'Programada', 'states' => ['pending', 'waiting_schedule']],
+            ['key' => 'waiting', 'label' => 'Esperando condiciones', 'states' => ['checking_compatibility', 'waiting_cash_close']],
+            ['key' => 'downloading', 'label' => 'Descargando', 'states' => ['downloading']],
+            ['key' => 'verifying', 'label' => 'Verificando', 'states' => ['verifying', 'preparing']],
+            ['key' => 'backing_up', 'label' => 'Creando respaldo', 'states' => ['backing_up']],
+            ['key' => 'maintenance', 'label' => 'En mantenimiento', 'states' => ['maintenance']],
+            ['key' => 'activating', 'label' => 'Actualizando', 'states' => ['activating']],
+            ['key' => 'migrating', 'label' => 'Aplicando migraciones', 'states' => ['migrating', 'reconciling']],
+            ['key' => 'health', 'label' => 'Comprobando funcionamiento', 'states' => ['verifying_health']],
+            ['key' => 'completed', 'label' => 'Completada', 'states' => ['completed']],
+            ['key' => 'recovering', 'label' => 'Recuperando versión anterior', 'states' => ['recovering', 'recovery_completed']],
+            ['key' => 'intervention', 'label' => 'Requiere intervención', 'states' => ['failed', 'intervention_required', 'cancelled']],
+        ];
+    }
+
+    function admin_uc_format_duration(?string $startedAt, ?string $completedAt): string
+    {
+        if (empty($startedAt)) {
+            return '—';
+        }
+        $t0 = strtotime($startedAt);
+        if ($t0 === false) {
+            return '—';
+        }
+        $t1 = !empty($completedAt) ? strtotime($completedAt) : time();
+        if ($t1 === false || $t1 < $t0) {
+            return '—';
+        }
+        $sec = $t1 - $t0;
+        $suffix = empty($completedAt) ? ' (en curso)' : '';
+        if ($sec < 60) {
+            return $sec . ' s' . $suffix;
+        }
+        $min = intdiv($sec, 60);
+        $rem = $sec % 60;
+        if ($min < 60) {
+            return $min . ' min ' . $rem . ' s' . $suffix;
+        }
+        $hrs = intdiv($min, 60);
+        $remM = $min % 60;
+        return $hrs . ' h ' . $remM . ' min' . $suffix;
+    }
+
+    function admin_uc_relative_time(?string $dt): string
+    {
+        if (empty($dt)) {
+            return 'Sin conexión';
+        }
+        $ts = strtotime($dt);
+        if ($ts === false) {
+            return 'Sin conexión';
+        }
+        $diff = time() - $ts;
+        if ($diff < 0) {
+            return 'ahora mismo';
+        }
+        if ($diff < 60) {
+            return 'hace ' . max(1, $diff) . ' s';
+        }
+        if ($diff < 3600) {
+            return 'hace ' . intdiv($diff, 60) . ' min';
+        }
+        if ($diff < 86400) {
+            return 'hace ' . intdiv($diff, 3600) . ' h';
+        }
+        return 'hace ' . intdiv($diff, 86400) . ' d';
     }
 
     function admin_uc_canonical_sort(mixed $value): mixed
@@ -295,11 +506,30 @@ if (!function_exists('admin_uc_channels')) {
             }
             $ver = admin_uc_verify_envelope($pdo, $envelope, 'release');
             $m = $ver['payload'];
-            if (admin_config('env', 'production') !== 'testing'
-                && (!preg_match('/^prod-[A-Za-z0-9._-]+$/D', $ver['kid'])
-                    || !in_array($m['channel'] ?? '', ['pilot', 'stable'], true)
-                    || !hash_equals((string)(admin_config('update_center', [])['approved_package_sha256'] ?? (getenv('FLUS_UC_APPROVED_SHA256') ?: '')), (string)hash_file('sha256', $zipPath)))) {
-                throw new RuntimeException('Paquete no aprobado para distribución.');
+            if (admin_config('env', 'production') !== 'testing') {
+                $policyInfo = admin_uc_release_policy();
+                $zipShaCheck = strtolower((string) hash_file('sha256', $zipPath));
+                $isProdKey = preg_match('/^prod-[A-Za-z0-9._-]+$/D', $ver['kid']) === 1;
+                $isAllowedChan = in_array((string) ($m['channel'] ?? ''), $policyInfo['allowed_prod_channels'], true);
+                if (!$isProdKey || !$isAllowedChan) {
+                    throw new RuntimeException('Paquete no aprobado para distribución.');
+                }
+                if ($policyInfo['policy'] === 'signed_keyring') {
+                    // Autorizado por cadena de confianza RSA-3072 (clave prod-* activa en uc_signing_keys)
+                } elseif ($policyInfo['policy'] === 'pinned_sha256' && $policyInfo['pinned_hashes'] !== []) {
+                    $matched = false;
+                    foreach ($policyInfo['pinned_hashes'] as $ph) {
+                        if (hash_equals($ph, $zipShaCheck)) {
+                            $matched = true;
+                            break;
+                        }
+                    }
+                    if (!$matched) {
+                        throw new RuntimeException('Paquete no aprobado para distribución.');
+                    }
+                } else {
+                    throw new RuntimeException('Paquete no aprobado para distribución.');
+                }
             }
             if (($m['format'] ?? '') !== 'flus-update-package/2') {
                 throw new RuntimeException('Formato de paquete no soportado.');
@@ -456,10 +686,55 @@ if (!function_exists('admin_uc_channels')) {
         return ['ok' => true, 'release_id' => $releaseId, 'cancelled_jobs' => $st->rowCount()];
     }
 
+    function admin_uc_withdraw_release(PDO $pdo, string $releaseId, string $reason = '', string $actor = 'admin'): array
+    {
+        $stR = $pdo->prepare('SELECT status FROM uc_releases WHERE release_id = ? LIMIT 1');
+        $stR->execute([$releaseId]);
+        $status = $stR->fetchColumn();
+        if ($status === false) {
+            throw new RuntimeException('Versión no encontrada.');
+        }
+        if ($status === 'revoked') {
+            throw new RuntimeException('Una versión revocada no puede pasar a retirada.');
+        }
+        $pdo->prepare("UPDATE uc_releases SET status = 'withdrawn', revoked_reason = ? WHERE release_id = ?")
+            ->execute([$reason !== '' ? substr($reason, 0, 255) : 'Retirada temporalmente por administración', $releaseId]);
+        $st = $pdo->prepare(
+            "UPDATE uc_jobs SET state = 'cancelled', error_code = 'RELEASE_WITHDRAWN', error_message = ?, completed_at = NOW()
+             WHERE release_id = ? AND state IN ('pending','waiting_schedule','waiting_cash_close','downloading')"
+        );
+        $st->execute(['Versión retirada temporalmente por ' . $actor, $releaseId]);
+        $pdo->prepare("UPDATE uc_rollouts SET status = 'paused', paused_reason = 'RELEASE_WITHDRAWN' WHERE release_id = ? AND status = 'active'")
+            ->execute([$releaseId]);
+        return ['ok' => true, 'release_id' => $releaseId, 'cancelled_jobs' => $st->rowCount()];
+    }
+
+    function admin_uc_republish_release(PDO $pdo, string $releaseId, string $actor = 'admin'): array
+    {
+        $stR = $pdo->prepare('SELECT status FROM uc_releases WHERE release_id = ? LIMIT 1');
+        $stR->execute([$releaseId]);
+        $status = $stR->fetchColumn();
+        if ($status === false) {
+            throw new RuntimeException('Versión no encontrada.');
+        }
+        if ($status === 'revoked') {
+            throw new RuntimeException('Una versión revocada no puede re-publicarse.');
+        }
+        if ($status !== 'withdrawn') {
+            throw new RuntimeException('Solo pueden re-publicarse versiones retiradas.');
+        }
+        $pdo->prepare("UPDATE uc_releases SET status = 'published', revoked_reason = NULL WHERE release_id = ?")
+            ->execute([$releaseId]);
+        return ['ok' => true, 'release_id' => $releaseId, 'status' => 'published', 'by' => $actor];
+    }
+
     function admin_uc_evaluate_compatibility(array $inst, array $rel): array
     {
         $reasons = [];
-        if (($rel['status'] ?? '') !== 'published') {
+        $relStatus = (string) ($rel['status'] ?? '');
+        if ($relStatus === 'withdrawn') {
+            $reasons[] = 'Versión retirada temporalmente';
+        } elseif ($relStatus !== 'published') {
             $reasons[] = 'Versión no publicada o revocada';
         }
         $activeChannels = json_decode((string) ($rel['active_channels_json'] ?? '[]'), true) ?: [];
@@ -495,11 +770,47 @@ if (!function_exists('admin_uc_channels')) {
         if ($isLegacy && ($rel['update_strategy'] ?? '') !== 'D_LEGACY_UNTRACKED') {
             $reasons[] = 'Requiere migración Tipo D (instalación antigua sin historial)';
         }
+
+        $relVer = (string) ($rel['version'] ?? '0');
+        $instVerRaw = trim((string) ($inst['commercial_version'] ?? ''));
+        $instVer = $instVerRaw !== '' ? $instVerRaw : '0';
+        $isUpgrade = version_compare($relVer, $instVer, '>');
+        $isSame = ($instVerRaw !== '' && version_compare($relVer, $instVer, '='));
+        $isDowngrade = ($instVerRaw !== '' && version_compare($relVer, $instVer, '<'));
+
+        // Determinar soporte real de conservación de turno abierto (paquete AND capacidad del agente)
+        $caps = admin_uc_parse_capabilities($inst);
+        $strategy = (string) ($rel['update_strategy'] ?? 'A_FILES_ONLY');
+        $relAllowsCash = !empty($rel['allow_open_cash']);
+        $openCashSupported = false;
+        $openCashReason = '';
+        if (!$relAllowsCash) {
+            $openCashReason = 'Este paquete requiere esperar al cierre de la última caja.';
+        } elseif ($strategy === 'A_FILES_ONLY') {
+            if ($caps['supports_open_cash_files_only']) {
+                $openCashSupported = true;
+            } else {
+                $openCashReason = 'El agente instalado aún no reporta soporte para actualizar archivos con turno abierto.';
+            }
+        } elseif ($strategy === 'B_COMPAT_MIGRATIONS') {
+            if ($caps['supports_open_cash_compat_migrations']) {
+                $openCashSupported = true;
+            } else {
+                $openCashReason = 'El agente instalado aún no tiene habilitadas las migraciones compatibles con turno abierto.';
+            }
+        } else {
+            $openCashReason = 'Esta estrategia requiere caja cerrada para proteger la integridad de datos.';
+        }
+
         return [
             'compatible' => $reasons === [],
             'reasons' => $reasons,
             'open_cash_warning' => ((int) ($inst['open_cash_sessions'] ?? 0) > 0),
-            'is_upgrade' => version_compare((string) ($rel['version'] ?? '0'), (string) ($inst['commercial_version'] ?? '0'), '>'),
+            'is_upgrade' => $isUpgrade,
+            'is_same_version' => $isSame,
+            'is_downgrade' => $isDowngrade,
+            'open_cash_supported' => $openCashSupported,
+            'open_cash_reason' => $openCashReason,
         ];
     }
 
@@ -575,7 +886,8 @@ if (!function_exists('admin_uc_channels')) {
         ?string $scheduledFor = null,
         string $actor = 'admin',
         ?int $rolloutId = null,
-        bool $isPilotStep = false
+        bool $isPilotStep = false,
+        bool $preserveOpenCash = false
     ): array {
         $stI = $pdo->prepare('SELECT * FROM uc_installation_updates WHERE installation_uid = ? LIMIT 1');
         $stI->execute([$installationUid]);
@@ -593,8 +905,29 @@ if (!function_exists('admin_uc_channels')) {
         if (!$compat['compatible']) {
             throw new RuntimeException('Instalación incompatible: ' . implode('; ', $compat['reasons']));
         }
+        if (!empty($inst['commercial_version']) && !$compat['is_upgrade']) {
+            throw new RuntimeException('No se permite instalar una versión igual o anterior a la actual (' . $inst['commercial_version'] . ' → ' . $rel['version'] . ').');
+        }
         if ((int) ($inst['updates_paused'] ?? 0) === 1) {
             throw new RuntimeException('Este comercio tiene las actualizaciones pausadas. Reanudalas antes de autorizar una nueva.');
+        }
+        $allowedModes = ['now', 'after_cash_close', 'scheduled'];
+        if (!in_array($scheduleMode, $allowedModes, true)) {
+            throw new RuntimeException('Momento de ejecución inválido.');
+        }
+        $schedNorm = null;
+        if ($scheduledFor !== null && trim($scheduledFor) !== '') {
+            $tsSched = strtotime(trim($scheduledFor));
+            if ($tsSched === false) {
+                throw new RuntimeException('Fecha y hora programadas inválidas.');
+            }
+            $schedNorm = date('Y-m-d H:i:s', $tsSched);
+            $scheduleMode = 'scheduled';
+        } elseif ($scheduleMode === 'scheduled') {
+            throw new RuntimeException('Indicá la fecha y hora para programar la actualización.');
+        }
+        if ($preserveOpenCash && !$compat['open_cash_supported']) {
+            throw new RuntimeException($compat['open_cash_reason'] !== '' ? $compat['open_cash_reason'] : 'El paquete o el agente instalado no soporta conservar turnos abiertos.');
         }
 
         // Evitar jobs duplicados activos sobre la misma instalación
@@ -608,12 +941,12 @@ if (!function_exists('admin_uc_channels')) {
         }
 
         $jobUid = 'ucj_' . bin2hex(random_bytes(10));
-        $initState = ($scheduledFor !== null && $scheduledFor !== '') ? 'waiting_schedule' : 'pending';
+        $initState = $schedNorm !== null ? 'waiting_schedule' : ($scheduleMode === 'after_cash_close' && (int) ($inst['open_cash_sessions'] ?? 0) > 0 ? 'waiting_cash_close' : 'pending');
         $st = $pdo->prepare(
             'INSERT INTO uc_jobs (
                 job_uid, rollout_id, installation_uid, release_id, target_version, from_version,
-                package_sha256, schedule_mode, scheduled_for, state, is_pilot_step, authorized_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                package_sha256, schedule_mode, scheduled_for, preserve_open_cash, state, is_pilot_step, authorized_by
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         $st->execute([
             $jobUid,
@@ -624,14 +957,16 @@ if (!function_exists('admin_uc_channels')) {
             $inst['commercial_version'] ?? null,
             (string) $rel['zip_sha256'],
             $scheduleMode,
-            ($scheduledFor !== null && $scheduledFor !== '') ? $scheduledFor : null,
+            $schedNorm,
+            $preserveOpenCash ? 1 : 0,
             $initState,
             $isPilotStep ? 1 : 0,
             $actor,
         ]);
+        $cashNote = $preserveOpenCash ? ', conservar_turno=sí' : '';
         $pdo->prepare('INSERT INTO uc_job_events (job_uid, installation_uid, state, detail) VALUES (?, ?, ?, ?)')
-            ->execute([$jobUid, $installationUid, $initState, "Autorizada por {$actor} (modo={$scheduleMode})"]);
-        return ['ok' => true, 'job_uid' => $jobUid, 'state' => $initState];
+            ->execute([$jobUid, $installationUid, $initState, "Autorizada por {$actor} (modo={$scheduleMode}{$cashNote})"]);
+        return ['ok' => true, 'job_uid' => $jobUid, 'state' => $initState, 'preserve_open_cash' => $preserveOpenCash];
     }
 
     function admin_uc_create_rollout(PDO $pdo, array $installationUids, string $releaseId, array $opts = [], string $actor = 'admin'): array
@@ -695,7 +1030,9 @@ if (!function_exists('admin_uc_channels')) {
             return null;
         }
         $st = $pdo->prepare(
-            "SELECT j.*, r.status AS release_status, ro.status AS rollout_status, ro.max_concurrency, ro.pilot_first
+            "SELECT j.*, r.status AS release_status, r.update_strategy, r.allow_open_cash,
+                    r.release_notes, r.files_count, r.migrations_count,
+                    ro.status AS rollout_status, ro.max_concurrency, ro.pilot_first
              FROM uc_jobs j
              INNER JOIN uc_releases r ON r.release_id = j.release_id
              LEFT JOIN uc_rollouts ro ON ro.id = j.rollout_id
@@ -743,7 +1080,27 @@ if (!function_exists('admin_uc_channels')) {
                 }
             }
         }
-        return [
+        $meta = admin_uc_release_metadata($job);
+        $preserveOpenCash = !empty($job['preserve_open_cash']);
+        $authGrant = null;
+        try {
+            $stSec = $pdo->prepare('SELECT installation_uid, install_secret, install_secret_encrypted FROM uc_installation_updates WHERE installation_uid = ? LIMIT 1');
+            $stSec->execute([$installationUid]);
+            $secRow = $stSec->fetch(PDO::FETCH_ASSOC);
+            if (is_array($secRow)) {
+                $plainSec = admin_uc_unseal($secRow);
+                $issuedAt = gmdate('c');
+                $grantMsg = "UC-AUTH/2.1\n" . $job['job_uid'] . "\n" . $installationUid . "\n" . $job['release_id'] . "\n" . $job['package_sha256'] . "\n" . ($preserveOpenCash ? '1' : '0') . "\n" . $issuedAt;
+                $authGrant = [
+                    'scope' => 'installation_job',
+                    'issued_at' => $issuedAt,
+                    'hmac_sha256' => hash_hmac('sha256', $grantMsg, $plainSec),
+                ];
+            }
+        } catch (Throwable $e) {
+            $authGrant = null;
+        }
+        $out = [
             'job_uid' => (string) $job['job_uid'],
             'release_id' => (string) $job['release_id'],
             'version' => (string) $job['target_version'],
@@ -751,7 +1108,17 @@ if (!function_exists('admin_uc_channels')) {
             'schedule_mode' => (string) $job['schedule_mode'],
             'scheduled_for' => empty($job['scheduled_for']) ? null
                 : (new DateTimeImmutable((string) $job['scheduled_for'], new DateTimeZone(date_default_timezone_get())))->format(DATE_ATOM),
+            'preserve_open_cash' => $preserveOpenCash,
+            'update_strategy' => $meta['update_strategy'],
+            'allow_open_cash' => $meta['allow_open_cash'],
+            'requires_maintenance' => $meta['requires_maintenance'],
+            'estimated_downtime_sec' => $meta['estimated_downtime_sec'],
+            'release_notes' => (string) ($job['release_notes'] ?? ''),
         ];
+        if ($authGrant !== null) {
+            $out['authorization'] = $authGrant;
+        }
+        return $out;
     }
 
     // Only the authenticated check-in issues a reservation. Other callers can inspect eligibility.

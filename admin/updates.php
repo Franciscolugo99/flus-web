@@ -53,12 +53,22 @@ if (request_is_post()) {
             $reason = trim((string) ($_POST['reason'] ?? 'Revocada desde FLUS Admin'));
             $res = admin_uc_revoke_release($pdo, $relId, $reason, $actor);
             set_flash('warning', "Versión {$relId} revocada. Se cancelaron {$res['cancelled_jobs']} actualización(es) pendiente(s) o en descarga.");
+        } elseif ($action === 'withdraw_release') {
+            $relId = (string) ($_POST['release_id'] ?? '');
+            $reason = trim((string) ($_POST['reason'] ?? 'Retirada temporalmente desde FLUS Admin'));
+            $res = admin_uc_withdraw_release($pdo, $relId, $reason, $actor);
+            set_flash('warning', "Versión {$relId} retirada temporalmente. Se cancelaron {$res['cancelled_jobs']} orden(es) pendiente(s).");
+        } elseif ($action === 'republish_release') {
+            $relId = (string) ($_POST['release_id'] ?? '');
+            admin_uc_republish_release($pdo, $relId, $actor);
+            set_flash('success', "Versión {$relId} re-publicada.");
         } elseif ($action === 'create_job') {
             $instUid = (string) ($_POST['installation_uid'] ?? '');
             $relId = (string) ($_POST['release_id'] ?? '');
             $mode = (string) ($_POST['schedule_mode'] ?? 'after_cash_close');
             $schedFor = trim((string) ($_POST['scheduled_for'] ?? ''));
-            $res = admin_uc_create_job($pdo, $instUid, $relId, $mode, $schedFor !== '' ? $schedFor : null, $actor);
+            $preserveOpenCash = !empty($_POST['preserve_open_cash']);
+            $res = admin_uc_create_job($pdo, $instUid, $relId, $mode, $mode === 'scheduled' ? $schedFor : null, $actor, null, false, $preserveOpenCash);
             set_flash('success', "Actualización autorizada para el comercio ({$res['job_uid']}).");
         } elseif ($action === 'retry_job') {
             $jobUid = (string) ($_POST['job_uid'] ?? '');
@@ -243,28 +253,61 @@ foreach ($jobs as $j) {
 }
 
 $stateLabels = [
-    'pending' => ['Pendiente', 'gray'],
-    'checking_compatibility' => ['Comprobando', 'info'],
+    'pending' => ['Programada', 'gray'],
+    'checking_compatibility' => ['Esperando condiciones', 'info'],
     'waiting_schedule' => ['Programada', 'info'],
     'waiting_cash_close' => ['Esperando cierre de caja', 'warn'],
     'downloading' => ['Descargando', 'info'],
     'verifying' => ['Verificando', 'info'],
-    'preparing' => ['Preparando', 'info'],
-    'backing_up' => ['Respaldando', 'info'],
-    'maintenance' => ['Mantenimiento', 'warn'],
-    'migrating' => ['Actualizando datos', 'warn'],
-    'reconciling' => ['Conciliando', 'info'],
-    'activating' => ['Activando', 'warn'],
-    'verifying_health' => ['Verificando salud', 'info'],
+    'preparing' => ['Verificando', 'info'],
+    'backing_up' => ['Creando respaldo', 'info'],
+    'maintenance' => ['En mantenimiento', 'warn'],
+    'migrating' => ['Aplicando migraciones', 'warn'],
+    'reconciling' => ['Aplicando migraciones', 'info'],
+    'activating' => ['Actualizando', 'warn'],
+    'verifying_health' => ['Comprobando funcionamiento', 'info'],
     'completed' => ['Completada', 'ok'],
-    'failed' => ['Fallida', 'err'],
+    'failed' => ['Requiere intervención', 'err'],
     'cancelled' => ['Cancelada', 'gray'],
-    'recovering' => ['Recuperando', 'warn'],
-    'recovery_completed' => ['Recuperada', 'ok'],
-    'intervention_required' => ['Requiere atención', 'err'],
+    'recovering' => ['Recuperando versión anterior', 'warn'],
+    'recovery_completed' => ['Recuperada correctamente', 'ok'],
+    'intervention_required' => ['Requiere intervención', 'err'],
 ];
 
 $channelLabels = admin_uc_channel_labels();
+$policyInfo = admin_uc_release_policy();
+$uxStages = admin_uc_ux_stages();
+$releaseMetaMap = [];
+foreach ($releases as $rRow) {
+    $rMeta = admin_uc_release_metadata($rRow);
+    $rMeta['release_id'] = (string) $rRow['release_id'];
+    $rMeta['version'] = (string) $rRow['version'];
+    $rMeta['release_notes'] = (string) ($rRow['release_notes'] ?? '');
+    $rMeta['status'] = (string) $rRow['status'];
+    $rMeta['channel'] = (string) $rRow['initial_channel'];
+    $rMeta['package_type'] = (string) $rRow['package_type'];
+    $releaseMetaMap[(string) $rRow['release_id']] = $rMeta;
+}
+$rolloutSummaries = [];
+foreach ($rollouts as $roRow) {
+    $rolloutSummaries[(int) $roRow['id']] = admin_uc_rollout_summary($pdo, (int) $roRow['id']);
+}
+$compatByInstRel = [];
+foreach ($installations as $inRow) {
+    $iu = (string) $inRow['installation_uid'];
+    $compatByInstRel[$iu] = [];
+    foreach ($releases as $rRow) {
+        if ($rRow['status'] !== 'published') continue;
+        $cEval = admin_uc_evaluate_compatibility($inRow, $rRow);
+        $compatByInstRel[$iu][(string) $rRow['release_id']] = [
+            'compatible' => $cEval['compatible'],
+            'is_upgrade' => $cEval['is_upgrade'],
+            'open_cash_supported' => $cEval['open_cash_supported'],
+            'open_cash_reason' => $cEval['open_cash_reason'],
+            'reasons' => $cEval['reasons'],
+        ];
+    }
+}
 
 require_once __DIR__ . '/includes/layout-header.php';
 ?>
@@ -409,6 +452,7 @@ require_once __DIR__ . '/includes/layout-header.php';
                 data-status="<?= e($cs) ?>">
               <td>
                 <strong><?= e($in['business_label']) ?></strong>
+                <div><code class="uc-uid"><?= e($in['installation_uid']) ?></code></div>
                 <div class="uc-muted">
                   <?= e(ucfirst((string) $in['modality'])) ?> · <?= e($channelLabels[$in['channel']] ?? $in['channel']) ?>
                   <?php if ((int) $in['is_pilot'] === 1 && $in['channel'] !== 'pilot'): ?> · <span class="uc-badge uc-badge-info">Piloto</span><?php endif; ?>
@@ -417,7 +461,10 @@ require_once __DIR__ . '/includes/layout-header.php';
               </td>
               <td><?= e($in['commercial_version'] ?: '—') ?></td>
               <td><?= $availVer ? '<strong>' . e($availVer) . '</strong>' : '<span class="uc-muted">—</span>' ?></td>
-              <td><?= e($in['last_checkin_at'] ? format_datetime($in['last_checkin_at']) : 'Desconectada') ?></td>
+              <td>
+                <?= e($in['last_checkin_at'] ? admin_uc_relative_time((string) $in['last_checkin_at']) : 'Desconectada') ?>
+                <?php if (!empty($in['last_checkin_at'])): ?><div class="uc-muted"><?= e(format_datetime($in['last_checkin_at'])) ?></div><?php endif; ?>
+              </td>
               <td>
                 <?php if ((int) $in['open_cash_sessions'] > 0): ?>
                   <span class="uc-badge uc-badge-warn"><?= (int) $in['open_cash_sessions'] ?> abierta(s)</span>
@@ -437,6 +484,9 @@ require_once __DIR__ . '/includes/layout-header.php';
                         data-inst-uid="<?= e($in['installation_uid']) ?>"
                         data-label="<?= e($in['business_label']) ?>"
                         data-current="<?= e($in['commercial_version'] ?: '—') ?>"
+                        data-available="<?= e($availVer ?? '') ?>"
+                        data-last-seen="<?= e($in['last_checkin_at'] ? admin_uc_relative_time((string) $in['last_checkin_at']) . ' (' . format_datetime($in['last_checkin_at']) . ')' : 'Desconectada') ?>"
+                        data-status-label="<?= e($availVer ? 'Actualización disponible' : $cBadge[0]) ?>"
                         data-open-cash="<?= (int) $in['open_cash_sessions'] ?>"
                         <?= $isPaused ? 'disabled title="Reanudá las actualizaciones para este comercio"' : ($availVer === null ? 'disabled title="Sin versiones compatibles más recientes"' : '') ?>>
                   Actualizar
@@ -464,7 +514,12 @@ require_once __DIR__ . '/includes/layout-header.php';
   <!-- VERSIONES Y CANALES -->
   <section class="uc-panel" data-uc-panel="versiones">
     <div class="uc-card">
-      <h2>Publicar paquete firmado</h2>
+      <div class="uc-card-head">
+        <h2>Publicar paquete firmado</h2>
+        <span class="uc-badge <?= $policyInfo['policy'] === 'signed_keyring' ? 'uc-badge-ok' : 'uc-badge-info' ?>">
+          <?= e($policyInfo['policy'] === 'signed_keyring' ? 'Política: Cadena de confianza RSA-3072' : ($policyInfo['policy'] === 'pinned_sha256' ? 'Política: Hash fijado en config' : 'Política: Sin configurar')) ?>
+        </span>
+      </div>
       <form method="post" enctype="multipart/form-data" style="display:flex;flex-wrap:wrap;gap:12px;align-items:end;">
         <?= csrf_input() ?>
         <input type="hidden" name="uc_action" value="upload_release">
@@ -478,19 +533,31 @@ require_once __DIR__ . '/includes/layout-header.php';
       <h2>Versiones registradas</h2>
       <div class="uc-table-wrap">
         <table class="uc-table">
-          <thead><tr><th>Versión</th><th>Canales activos</th><th>Tipo</th><th>Estado</th><th>Notas</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>Versión</th><th>Canales activos</th><th>Requisitos y alcance</th><th>Estado</th><th>Cambios incluidos</th><th>Acciones</th></tr></thead>
           <tbody>
           <?php foreach ($releases as $r): ?>
-            <?php $chs = json_decode((string) $r['active_channels_json'], true) ?: []; ?>
+            <?php
+              $chs = json_decode((string) $r['active_channels_json'], true) ?: [];
+              $rm = admin_uc_release_metadata($r);
+              $stBadge = match ($r['status']) {
+                  'published' => ['Publicada', 'uc-badge-ok'],
+                  'withdrawn' => ['Retirada', 'uc-badge-warn'],
+                  default => ['Revocada', 'uc-badge-err'],
+              };
+            ?>
             <tr>
               <td><strong><?= e($r['version']) ?></strong><div class="uc-muted"><?= e($r['release_id']) ?></div></td>
               <td><?php foreach ($chs as $c): ?><span class="uc-badge uc-badge-info" style="margin-right:4px;"><?= e($channelLabels[$c] ?? $c) ?></span><?php endforeach; ?></td>
-              <td><?= e($r['package_type'] === 'full' ? 'Completa' : 'Incremental') ?></td>
-              <td><span class="uc-badge <?= $r['status'] === 'published' ? 'uc-badge-ok' : 'uc-badge-err' ?>"><?= e($r['status'] === 'published' ? 'Publicada' : 'Revocada') ?></span></td>
-              <td class="uc-muted"><?= e($r['release_notes'] ?: '—') ?></td>
               <td>
+                <div class="uc-muted"><?= e($r['package_type'] === 'full' ? 'Completa' : 'Incremental') ?> · <?= $rm['files_count'] ?> archivo(s) · <?= $rm['migrations_count'] ?> migración(es)</div>
+                <div class="uc-muted">PHP ≥ <?= e($rm['php_min']) ?> · MariaDB ≥ <?= e($rm['mariadb_min']) ?> · Corte est.: <?= e($rm['estimated_downtime_label']) ?></div>
+                <div class="uc-muted"><?= $rm['allow_open_cash'] ? 'Declara soporte turno abierto' : 'Requiere caja cerrada' ?></div>
+              </td>
+              <td><span class="uc-badge <?= $stBadge[1] ?>"><?= e($stBadge[0]) ?></span></td>
+              <td class="uc-muted"><?= e($r['release_notes'] ?: '—') ?></td>
+              <td class="uc-actions-cell">
                 <?php if ($r['status'] === 'published'): ?>
-                  <form method="post" style="display:inline-flex;gap:4px;align-items:center;margin-right:6px;">
+                  <form method="post" style="display:inline-flex;gap:4px;align-items:center;">
                     <?= csrf_input() ?>
                     <input type="hidden" name="uc_action" value="promote_release">
                     <input type="hidden" name="release_id" value="<?= e($r['release_id']) ?>">
@@ -501,10 +568,31 @@ require_once __DIR__ . '/includes/layout-header.php';
                   </form>
                   <form method="post" style="display:inline;">
                     <?= csrf_input() ?>
+                    <input type="hidden" name="uc_action" value="withdraw_release">
+                    <input type="hidden" name="release_id" value="<?= e($r['release_id']) ?>">
+                    <input type="hidden" name="reason" value="Retirada temporalmente desde Admin">
+                    <button type="submit" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-confirm="¿Retirar temporalmente la versión <?= e($r['version']) ?>? Podrás re-publicarla después.">Retirar</button>
+                  </form>
+                  <form method="post" style="display:inline;">
+                    <?= csrf_input() ?>
                     <input type="hidden" name="uc_action" value="revoke_release">
                     <input type="hidden" name="release_id" value="<?= e($r['release_id']) ?>">
                     <input type="hidden" name="reason" value="Revocación preventiva desde Admin">
-                    <button type="submit" class="uc-btn uc-btn-danger uc-btn-sm" data-uc-confirm="¿Revocar la versión <?= e($r['version']) ?>? Se cancelarán las actualizaciones pendientes o en descarga.">Revocar</button>
+                    <button type="submit" class="uc-btn uc-btn-danger uc-btn-sm" data-uc-confirm="¿Revocar definitivamente la versión <?= e($r['version']) ?>? Se cancelarán las actualizaciones pendientes o en descarga.">Revocar</button>
+                  </form>
+                <?php elseif ($r['status'] === 'withdrawn'): ?>
+                  <form method="post" style="display:inline;">
+                    <?= csrf_input() ?>
+                    <input type="hidden" name="uc_action" value="republish_release">
+                    <input type="hidden" name="release_id" value="<?= e($r['release_id']) ?>">
+                    <button type="submit" class="uc-btn uc-btn-primary uc-btn-sm">Re-publicar</button>
+                  </form>
+                  <form method="post" style="display:inline;">
+                    <?= csrf_input() ?>
+                    <input type="hidden" name="uc_action" value="revoke_release">
+                    <input type="hidden" name="release_id" value="<?= e($r['release_id']) ?>">
+                    <input type="hidden" name="reason" value="Revocación definitiva desde Admin">
+                    <button type="submit" class="uc-btn uc-btn-danger uc-btn-sm" data-uc-confirm="¿Revocar definitivamente la versión <?= e($r['version']) ?>?">Revocar</button>
                   </form>
                 <?php else: ?>
                   <span class="uc-muted"><?= e($r['revoked_reason'] ?: 'Revocada') ?></span>
@@ -559,12 +647,29 @@ require_once __DIR__ . '/includes/layout-header.php';
           <label><input type="checkbox" name="auto_pause_on_error" value="1" checked> Detener automáticamente ante el primer error</label>
         </div>
         <div>
-          <strong style="font-size:13px;display:block;margin-bottom:6px;">Seleccionar comercios:</strong>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px;font-size:13px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <strong style="font-size:13px;">Seleccionar comercios:</strong>
+            <div class="uc-actions-cell">
+              <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-bulk-select="outdated">Seleccionar desactualizados</button>
+              <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-bulk-select="channel" data-channel="pilot">Canal Piloto</button>
+              <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-bulk-select="channel" data-channel="stable">Canal Estable</button>
+              <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-bulk-select="none">Limpiar</button>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px;font-size:13px;">
             <?php foreach ($installations as $in): ?>
-              <label style="border:1px solid rgba(148,163,184,.3);border-radius:8px;padding:7px 10px;">
-                <input type="checkbox" name="installations[]" value="<?= e($in['installation_uid']) ?>">
-                <?= e($in['business_label']) ?> <span class="uc-muted">(<?= e($in['commercial_version'] ?: '—') ?>)</span>
+              <?php
+                $bAvail = $availableVersionForInst($in);
+                $bPaused = (int) ($in['updates_paused'] ?? 0) === 1;
+                $bOutdated = ($bAvail !== null && !$bPaused);
+              ?>
+              <label class="uc-bulk-item" data-bulk-channel="<?= e($in['channel']) ?>" data-bulk-outdated="<?= $bOutdated ? '1' : '0' ?>">
+                <input type="checkbox" name="installations[]" value="<?= e($in['installation_uid']) ?>" <?= ($bPaused || $bAvail === null) ? 'disabled' : '' ?>>
+                <span>
+                  <strong><?= e($in['business_label']) ?></strong>
+                  <span class="uc-muted">(<?= e($in['commercial_version'] ?: '—') ?> · <?= e($channelLabels[$in['channel']] ?? $in['channel']) ?>)</span>
+                  <?php if ($bPaused): ?><span class="uc-badge uc-badge-warn">Pausado</span><?php elseif ($in['compatibility_status'] === 'incompatible'): ?><span class="uc-badge uc-badge-err">Incompatible</span><?php elseif ($bAvail !== null): ?><span class="uc-badge uc-badge-info">→ <?= e($bAvail) ?></span><?php else: ?><span class="uc-badge uc-badge-ok">Al día</span><?php endif; ?>
+                </span>
               </label>
             <?php endforeach; ?>
           </div>
@@ -577,12 +682,20 @@ require_once __DIR__ . '/includes/layout-header.php';
       <h2>Distribuciones activas e históricas</h2>
       <div class="uc-table-wrap">
         <table class="uc-table">
-          <thead><tr><th>Nombre</th><th>Release</th><th>Estado</th><th>Simultáneos</th><th>Motivo</th><th>Acción</th></tr></thead>
+          <thead><tr><th>Nombre</th><th>Release</th><th>Progreso</th><th>Estado</th><th>Simultáneos</th><th>Motivo</th><th>Acción</th></tr></thead>
           <tbody>
           <?php foreach ($rollouts as $ro): ?>
+            <?php
+              $rs = $rolloutSummaries[(int) $ro['id']] ?? ['total' => 0, 'completed' => 0, 'running' => 0, 'waiting' => 0, 'failed' => 0, 'cancelled' => 0];
+              $pct = $rs['total'] > 0 ? (int) round(($rs['completed'] / $rs['total']) * 100) : 0;
+            ?>
             <tr>
               <td><strong><?= e($ro['name']) ?></strong></td>
               <td><?= e($ro['release_id']) ?></td>
+              <td style="min-width:150px;">
+                <div class="uc-progress"><div class="uc-progress-bar" style="width:<?= $pct ?>%;"></div></div>
+                <div class="uc-muted"><?= $rs['completed'] ?>/<?= $rs['total'] ?> listos · <?= $rs['running'] ?> en curso · <?= $rs['waiting'] ?> esperando<?= $rs['failed'] > 0 ? ' · ' . $rs['failed'] . ' error' : '' ?></div>
+              </td>
               <td><span class="uc-badge <?= $ro['status'] === 'active' ? 'uc-badge-ok' : 'uc-badge-warn' ?>"><?= e($ro['status'] === 'active' ? 'Activa' : 'Pausada') ?></span></td>
               <td><?= (int) $ro['max_concurrency'] ?></td>
               <td class="uc-muted"><?= e($ro['paused_reason'] ?: '—') ?></td>
@@ -606,9 +719,23 @@ require_once __DIR__ . '/includes/layout-header.php';
   <section class="uc-panel" data-uc-panel="historial">
     <div class="uc-card">
       <h2>Historial de actualizaciones</h2>
+      <div class="uc-filters">
+        <div class="uc-field"><label>Buscar comercio o versión</label><input id="ucHistQ" type="search" placeholder="NR Kiosco, 1.4.1..."></div>
+        <div class="uc-field"><label>Estado</label>
+          <select id="ucHistState">
+            <option value="">Todos</option>
+            <option value="completed">Completada</option>
+            <option value="waiting">Esperando / Programada</option>
+            <option value="running">En curso</option>
+            <option value="recovery_completed">Recuperada</option>
+            <option value="failed">Requiere intervención</option>
+            <option value="cancelled">Cancelada</option>
+          </select>
+        </div>
+      </div>
       <div class="uc-table-wrap">
         <table class="uc-table">
-          <thead><tr><th>Comercio</th><th>Versión</th><th>Fecha</th><th>Responsable</th><th>Estado</th><th>Respaldo</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>Comercio</th><th>Versión</th><th>Fecha</th><th>Duración</th><th>Responsable</th><th>Estado</th><th>Respaldo</th><th>Acciones</th></tr></thead>
           <tbody>
           <?php foreach ($jobs as $j): ?>
             <?php
@@ -616,21 +743,36 @@ require_once __DIR__ . '/includes/layout-header.php';
               $bLabel = (string) ($instByUid[(string) $j['installation_uid']]['business_label'] ?? $j['installation_uid']);
               $evList = $eventsByJob[(string) $j['job_uid']] ?? [];
               $evJson = json_encode($evList, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+              $durText = admin_uc_format_duration($j['started_at'] ?? null, $j['completed_at'] ?? null);
+              $humanErr = (!empty($j['error_code']) || !empty($j['error_message'])) ? admin_uc_human_error($j['error_code'] ?? null, $j['error_message'] ?? null) : '';
+              $stateCat = match ($j['state']) {
+                  'completed' => 'completed',
+                  'pending', 'waiting_schedule', 'waiting_cash_close', 'checking_compatibility' => 'waiting',
+                  'recovery_completed' => 'recovery_completed',
+                  'failed', 'intervention_required' => 'failed',
+                  'cancelled' => 'cancelled',
+                  default => 'running',
+              };
             ?>
-            <tr>
-              <td><strong><?= e($bLabel) ?></strong><div class="uc-muted"><?= e($j['installation_uid']) ?></div></td>
-              <td><?= e(($j['from_version'] ?: '—') . ' → ' . $j['target_version']) ?></td>
+            <tr data-uc-hist-row
+                data-search="<?= e($bLabel . ' ' . $j['installation_uid'] . ' ' . $j['target_version'] . ' ' . ($j['from_version'] ?? '')) ?>"
+                data-state-cat="<?= e($stateCat) ?>">
+              <td><strong><?= e($bLabel) ?></strong><div><code class="uc-uid"><?= e($j['installation_uid']) ?></code></div></td>
+              <td><?= e(($j['from_version'] ?: '—') . ' → ' . $j['target_version']) ?><?php if (!empty($j['preserve_open_cash'])): ?><div class="uc-muted">Turno abierto preservado</div><?php endif; ?></td>
               <td><?= e(format_datetime($j['created_at'])) ?></td>
+              <td class="uc-muted"><?= e($durText) ?></td>
               <td><?= e($j['authorized_by'] ?: '—') ?></td>
               <td>
                 <span class="uc-badge uc-badge-<?= e($tone) ?>"><?= e($lbl) ?></span>
-                <?php if (!empty($j['error_message'])): ?><div class="uc-muted"><?= e($j['error_message']) ?></div><?php endif; ?>
+                <?php if ($humanErr !== ''): ?><div class="uc-muted"><?= e($humanErr) ?></div><?php endif; ?>
               </td>
               <td class="uc-muted"><?= e($j['backup_id'] ?: '—') ?></td>
               <td class="uc-actions-cell">
                 <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm"
                         data-uc-open-timeline
                         data-job-title="<?= e($bLabel . ' · ' . $j['target_version']) ?>"
+                        data-job-state="<?= e($j['state']) ?>"
+                        data-job-duration="<?= e($durText) ?>"
                         data-events="<?= e((string) $evJson) ?>">Ver pasos</button>
                 <a class="uc-btn uc-btn-ghost uc-btn-sm" href="<?= admin_url('updates.php?download_evidence=' . rawurlencode((string) $j['job_uid'])) ?>">Evidencia</a>
                 <?php if (in_array($j['state'], ['failed', 'cancelled', 'recovery_completed'], true)): ?>
@@ -642,13 +784,15 @@ require_once __DIR__ . '/includes/layout-header.php';
               </td>
             </tr>
           <?php endforeach; ?>
-          <?php if ($jobs === []): ?><tr><td colspan="7" class="uc-muted">Sin actualizaciones registradas todavía.</td></tr><?php endif; ?>
+          <?php if ($jobs === []): ?><tr><td colspan="8" class="uc-muted">Sin actualizaciones registradas todavía.</td></tr><?php endif; ?>
           </tbody>
         </table>
       </div>
     </div>
   </section>
 </div>
+
+<script type="application/json" id="ucMetaData"><?= json_encode(['releases' => $releaseMetaMap, 'compat' => $compatByInstRel, 'stages' => $uxStages], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?></script>
 
 <!-- MODAL ACTUALIZACIÓN INDIVIDUAL -->
 <div class="uc-modal" id="ucUpdateModal" role="dialog" aria-modal="true" aria-labelledby="ucUpdateModalTitle">
@@ -657,35 +801,70 @@ require_once __DIR__ . '/includes/layout-header.php';
       <h3 id="ucUpdateModalTitle">Actualizar comercio</h3>
       <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-close-modal>Cerrar</button>
     </div>
-    <p style="margin:0 0 6px;"><strong id="ucModalLabel"></strong> · Versión actual: <span id="ucModalCurrent"></span></p>
-    <p class="uc-muted" id="ucModalCash" style="margin:0 0 12px;"></p>
-    <form method="post" style="display:grid;gap:12px;">
+    <div class="uc-modal-summary">
+      <div class="uc-modal-summary-head">
+        <div>
+          <strong id="ucModalLabel" style="font-size:16px;"></strong>
+          <div><code class="uc-uid" id="ucModalUidText"></code></div>
+        </div>
+        <span class="uc-badge uc-badge-info" id="ucModalStatus">Actualización disponible</span>
+      </div>
+      <div class="uc-modal-facts">
+        <div><span class="uc-muted">Versión instalada</span><strong id="ucModalCurrent">—</strong></div>
+        <div><span class="uc-muted">Versión disponible</span><strong id="ucModalAvailable">—</strong></div>
+        <div><span class="uc-muted">Última conexión</span><strong id="ucModalLastSeen">—</strong></div>
+        <div><span class="uc-muted">Cajas abiertas</span><strong id="ucModalCashCount">—</strong></div>
+      </div>
+    </div>
+    <form method="post" style="display:grid;gap:10px;">
       <?= csrf_input() ?>
       <input type="hidden" name="uc_action" value="create_job">
       <input type="hidden" name="installation_uid" id="ucModalInstUid">
       <div class="uc-field">
         <label>Versión a instalar</label>
-        <select name="release_id" required>
+        <select name="release_id" id="ucModalRelease" required>
           <?php foreach ($releases as $r): if ($r['status'] !== 'published') continue; ?>
             <option value="<?= e($r['release_id']) ?>"><?= e($r['version']) ?> · <?= e($channelLabels[$r['initial_channel']] ?? $r['initial_channel']) ?> (<?= e($r['package_type'] === 'full' ? 'Completa' : 'Incremental') ?>)</option>
           <?php endforeach; ?>
         </select>
       </div>
-      <div class="uc-field">
-        <label>Momento de ejecución</label>
-        <select name="schedule_mode">
-          <option value="after_cash_close">Actualizar cuando cierre la última caja (recomendado)</option>
-          <option value="now">Actualizar en el próximo ciclo del agente</option>
-        </select>
+      <fieldset class="uc-radio-group">
+        <legend>Momento de ejecución</legend>
+        <label class="uc-radio-opt"><input type="radio" name="schedule_mode" value="now"> <span>Actualizar ahora</span></label>
+        <label class="uc-radio-opt"><input type="radio" name="schedule_mode" value="after_cash_close" checked> <span>Cuando cierre la última caja</span></label>
+        <label class="uc-radio-opt"><input type="radio" name="schedule_mode" value="scheduled"> <span>Programar actualización</span></label>
+      </fieldset>
+      <div class="uc-field" id="ucScheduleWrap" style="display:none;">
+        <label>Fecha y hora programada</label>
+        <input type="datetime-local" name="scheduled_for" id="ucModalScheduledFor">
       </div>
-      <div class="uc-field">
-        <label>Programar fecha y hora (opcional)</label>
-        <input type="datetime-local" name="scheduled_for">
+      <div class="uc-guarantees">
+        <label class="uc-check-opt" id="ucOpenCashLabel">
+          <input type="checkbox" name="preserve_open_cash" id="ucModalPreserveCash" value="1">
+          <span>
+            <strong>Conservar turno abierto</strong>
+            <small class="uc-muted" id="ucModalOpenCashNote">Verificando compatibilidad...</small>
+          </span>
+        </label>
+        <label class="uc-check-opt is-locked">
+          <input type="checkbox" checked disabled>
+          <span><strong>Respaldo automático obligatorio</strong><small class="uc-muted">Se crea y verifica antes de aplicar cambios.</small></span>
+        </label>
+        <label class="uc-check-opt is-locked">
+          <input type="checkbox" checked disabled>
+          <span><strong>Recuperación ante errores</strong><small class="uc-muted">Vuelve a la versión anterior si falla la verificación.</small></span>
+        </label>
       </div>
-      <p class="uc-muted" style="margin:0;">Antes de aplicar cambios se crea un respaldo automático verificable. Si una caja está abierta, FLUS espera al cierre sin interrumpir ventas.</p>
+      <div class="uc-release-preview" id="ucReleasePreview">
+        <div><span class="uc-muted">Mantenimiento</span><strong id="ucPrevMaint">Sí</strong></div>
+        <div><span class="uc-muted">Interrupción est.</span><strong id="ucPrevDowntime">—</strong></div>
+        <div><span class="uc-muted">Contenido</span><strong id="ucPrevCounts">—</strong></div>
+        <div><span class="uc-muted">Requisitos</span><strong id="ucPrevReqs">—</strong></div>
+        <p class="uc-muted" id="ucPrevNotes" style="grid-column:1/-1;margin:4px 0 0;"></p>
+      </div>
       <div style="display:flex;gap:8px;justify-content:flex-end;">
         <button type="button" class="uc-btn uc-btn-ghost" data-uc-close-modal>Cancelar</button>
-        <button type="submit" class="uc-btn uc-btn-primary">Autorizar actualización</button>
+        <button type="submit" class="uc-btn uc-btn-primary">Actualizar</button>
       </div>
     </form>
   </div>
@@ -775,7 +954,10 @@ require_once __DIR__ . '/includes/layout-header.php';
       <h3 id="ucTimelineTitle">Progreso de actualización</h3>
       <button type="button" class="uc-btn uc-btn-ghost uc-btn-sm" data-uc-close-modal>Cerrar</button>
     </div>
-    <p id="ucTimelineSub" style="margin:0 0 12px;font-weight:600;"></p>
+    <p id="ucTimelineSub" style="margin:0 0 4px;font-weight:600;"></p>
+    <p class="uc-muted" id="ucTimelineDur" style="margin:0 0 12px;"></p>
+    <div id="ucStagesGrid" class="uc-stages-grid"></div>
+    <h4 style="margin:14px 0 8px;font-size:13px;">Registro detallado</h4>
     <ul id="ucTimelineList" class="uc-timeline"></ul>
   </div>
 </div>

@@ -52,17 +52,80 @@
     });
   });
 
-  // Modal de actualización individual
+  // Metadata de releases y compatibilidad embebida por Admin
+  let ucMeta = { releases: {}, compat: {}, stages: [] };
+  const metaEl = document.getElementById('ucMetaData');
+  if (metaEl) {
+    try { ucMeta = JSON.parse(metaEl.textContent || '{}'); } catch (_e) {}
+  }
+
+  // Modal de actualización individual (con radios, compatibilidad y garantías)
   const modal = document.getElementById('ucUpdateModal');
+  const relSelect = document.getElementById('ucModalRelease');
+  const schedWrap = document.getElementById('ucScheduleWrap');
+  const schedInput = document.getElementById('ucModalScheduledFor');
+  const preserveChk = document.getElementById('ucModalPreserveCash');
+  const preserveLbl = document.getElementById('ucOpenCashLabel');
+  const preserveNote = document.getElementById('ucModalOpenCashNote');
+
+  function syncScheduleUI() {
+    const mode = modal?.querySelector('input[name="schedule_mode"]:checked')?.value || 'after_cash_close';
+    if (schedWrap) schedWrap.style.display = mode === 'scheduled' ? '' : 'none';
+    if (schedInput) schedInput.required = mode === 'scheduled';
+  }
+  modal?.querySelectorAll('input[name="schedule_mode"]').forEach((r) => r.addEventListener('change', syncScheduleUI));
+
+  function syncReleasePreview() {
+    if (!modal || !relSelect) return;
+    const instUid = document.getElementById('ucModalInstUid')?.value || '';
+    const relId = relSelect.value || '';
+    const rMeta = (ucMeta.releases && ucMeta.releases[relId]) || null;
+    const cMeta = (ucMeta.compat && ucMeta.compat[instUid] && ucMeta.compat[instUid][relId]) || null;
+
+    if (rMeta) {
+      document.getElementById('ucPrevMaint').textContent = rMeta.requires_maintenance ? 'Sí (breve pausa)' : 'No';
+      document.getElementById('ucPrevDowntime').textContent = rMeta.estimated_downtime_label || '—';
+      document.getElementById('ucPrevCounts').textContent = `${rMeta.files_count || 0} archivo(s) · ${rMeta.migrations_count || 0} migración(es)`;
+      document.getElementById('ucPrevReqs').textContent = `PHP ≥ ${rMeta.php_min || '8.2'} · MariaDB ≥ ${rMeta.mariadb_min || '10.4'}`;
+      document.getElementById('ucPrevNotes').textContent = rMeta.release_notes ? `Cambios: ${rMeta.release_notes}` : 'Sin notas de cambios.';
+    }
+    if (preserveChk && preserveNote && preserveLbl) {
+      const supported = !!(cMeta && cMeta.open_cash_supported);
+      preserveChk.disabled = !supported;
+      if (!supported) preserveChk.checked = false;
+      preserveLbl.classList.toggle('is-disabled', !supported);
+      preserveNote.textContent = supported
+        ? 'Compatible con este paquete y el agente instalado.'
+        : ((cMeta && cMeta.open_cash_reason) || 'El paquete o el agente aún no soporta conservar turnos abiertos.');
+    }
+  }
+  relSelect?.addEventListener('change', syncReleasePreview);
+
   document.querySelectorAll('[data-uc-open-update]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!modal) return;
-      document.getElementById('ucModalInstUid').value = btn.dataset.instUid || '';
+      const uid = btn.dataset.instUid || '';
+      document.getElementById('ucModalInstUid').value = uid;
+      document.getElementById('ucModalUidText').textContent = uid;
       document.getElementById('ucModalLabel').textContent = btn.dataset.label || '';
       document.getElementById('ucModalCurrent').textContent = btn.dataset.current || '—';
-      document.getElementById('ucModalCash').textContent = Number(btn.dataset.openCash || 0) > 0
-        ? `Atención: hay ${btn.dataset.openCash} caja(s) abierta(s). Con «cuando cierre la última caja» no se interrumpen las ventas.`
-        : 'Sin turnos abiertos.';
+      document.getElementById('ucModalAvailable').textContent = btn.dataset.available || '—';
+      document.getElementById('ucModalLastSeen').textContent = btn.dataset.lastSeen || '—';
+      document.getElementById('ucModalStatus').textContent = btn.dataset.statusLabel || 'Actualización disponible';
+      const cashN = Number(btn.dataset.openCash || 0);
+      document.getElementById('ucModalCashCount').textContent = cashN > 0 ? `${cashN} abierta(s)` : 'Cerradas';
+      const defaultRadio = modal.querySelector('input[name="schedule_mode"][value="after_cash_close"]');
+      if (defaultRadio) defaultRadio.checked = true;
+      // Seleccionar primera release compatible de upgrade si existe
+      if (relSelect && ucMeta.compat && ucMeta.compat[uid]) {
+        const opt = Array.from(relSelect.options).find((o) => {
+          const cm = ucMeta.compat[uid][o.value];
+          return cm && cm.compatible && cm.is_upgrade;
+        });
+        if (opt) relSelect.value = opt.value;
+      }
+      syncScheduleUI();
+      syncReleasePreview();
       modal.classList.add('is-open');
     });
   });
@@ -92,39 +155,65 @@
     });
   });
 
-  // Modal timeline de pasos
+  // Modal timeline de 12 etapas + eventos
   const tlModal = document.getElementById('ucTimelineModal');
   const tlList = document.getElementById('ucTimelineList');
   const tlSub = document.getElementById('ucTimelineSub');
+  const tlDur = document.getElementById('ucTimelineDur');
+  const tlGrid = document.getElementById('ucStagesGrid');
   const stateNames = {
-    pending: 'Pendiente',
+    pending: 'Programada',
     authorized: 'Autorizada',
-    checking_compatibility: 'Comprobando',
+    checking_compatibility: 'Esperando condiciones',
     waiting_schedule: 'Programada',
     waiting_cash_close: 'Esperando cierre de caja',
     downloading: 'Descargando',
-    verifying: 'Verificando firma e integridad',
-    preparing: 'Preparando archivos',
+    verifying: 'Verificando',
+    preparing: 'Verificando',
     backing_up: 'Creando respaldo',
-    maintenance: 'Modo mantenimiento',
-    migrating: 'Actualizando datos',
-    reconciling: 'Conciliando',
-    activating: 'Activando nueva versión',
-    verifying_health: 'Verificando funcionamiento',
+    maintenance: 'En mantenimiento',
+    migrating: 'Aplicando migraciones',
+    reconciling: 'Aplicando migraciones',
+    activating: 'Actualizando',
+    verifying_health: 'Comprobando funcionamiento',
     completed: 'Completada',
-    failed: 'Fallida',
+    failed: 'Requiere intervención',
     cancelled: 'Cancelada',
-    recovering: 'Recuperando',
+    recovering: 'Recuperando versión anterior',
     recovery_completed: 'Recuperada correctamente',
-    intervention_required: 'Requiere atención manual',
+    intervention_required: 'Requiere intervención',
   };
   document.querySelectorAll('[data-uc-open-timeline]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!tlModal || !tlList) return;
       if (tlSub) tlSub.textContent = btn.dataset.jobTitle || '';
-      tlList.innerHTML = '';
+      if (tlDur) tlDur.textContent = btn.dataset.jobDuration ? `Duración: ${btn.dataset.jobDuration}` : '';
+      const curState = btn.dataset.jobState || '';
       let events = [];
       try { events = JSON.parse(btn.dataset.events || '[]'); } catch (_e) { events = []; }
+      const seenStates = new Set(events.map((ev) => ev.state));
+      if (curState) seenStates.add(curState);
+
+      if (tlGrid && Array.isArray(ucMeta.stages)) {
+        tlGrid.innerHTML = '';
+        ucMeta.stages.forEach((st, idx) => {
+          const div = document.createElement('div');
+          div.className = 'uc-stage';
+          const isActive = st.states.includes(curState);
+          const wasSeen = st.states.some((s) => seenStates.has(s));
+          if (isActive && ['failed', 'intervention_required', 'cancelled'].includes(curState)) {
+            div.classList.add('is-err');
+          } else if (isActive) {
+            div.classList.add('is-active');
+          } else if (wasSeen) {
+            div.classList.add('is-done');
+          }
+          div.textContent = `${idx + 1}. ${st.label}`;
+          tlGrid.appendChild(div);
+        });
+      }
+
+      tlList.innerHTML = '';
       if (!Array.isArray(events) || events.length === 0) {
         const li = document.createElement('li');
         li.textContent = 'Todavía no hay eventos registrados para este trabajo.';
@@ -203,4 +292,33 @@
     });
   }
   [qInput, modSel, chSel, stSel].forEach((el) => el && el.addEventListener('input', applyFilters));
+
+  // Selección rápida en distribución masiva
+  document.querySelectorAll('[data-uc-bulk-select]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.ucBulkSelect || '';
+      const targetCh = (btn.dataset.channel || '').toLowerCase();
+      document.querySelectorAll('.uc-bulk-item').forEach((lbl) => {
+        const cb = lbl.querySelector('input[type="checkbox"]');
+        if (!cb || cb.disabled) return;
+        if (mode === 'outdated') cb.checked = lbl.dataset.bulkOutdated === '1';
+        else if (mode === 'channel') cb.checked = (lbl.dataset.bulkChannel || '').toLowerCase() === targetCh;
+        else if (mode === 'none') cb.checked = false;
+      });
+    });
+  });
+
+  // Filtrado en vivo de historial
+  const hqInput = document.getElementById('ucHistQ');
+  const hstSel = document.getElementById('ucHistState');
+  function applyHistFilters() {
+    const q = (hqInput?.value || '').toLowerCase().trim();
+    const st = (hstSel?.value || '').toLowerCase();
+    document.querySelectorAll('[data-uc-hist-row]').forEach((row) => {
+      const matchQ = !q || (row.dataset.search || '').toLowerCase().includes(q);
+      const matchS = !st || (row.dataset.stateCat || '').toLowerCase() === st;
+      row.style.display = (matchQ && matchS) ? '' : 'none';
+    });
+  }
+  [hqInput, hstSel].forEach((el) => el && el.addEventListener('input', applyHistFilters));
 })();

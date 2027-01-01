@@ -129,8 +129,18 @@ try {
         ->execute([$jobUid, $instUid, $state, $detail, $errorCode, json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
 
     if ($state === 'completed' && !empty($data['target_version'])) {
-        $pdo->prepare("UPDATE uc_installation_updates SET commercial_version = ?, last_update_at = NOW(), last_backup_at = NOW(), last_backup_status = 'verified', compatibility_status = 'up_to_date', open_cash_sessions = 0 WHERE installation_uid = ?")
-            ->execute([substr((string) $data['target_version'], 0, 60), $instUid]);
+        $preserveCash = ((int) ($job['preserve_open_cash'] ?? 0) === 1);
+        if (array_key_exists('open_cash_sessions', $data) && is_numeric($data['open_cash_sessions'])) {
+            $cashVal = max(0, (int) $data['open_cash_sessions']);
+            $pdo->prepare("UPDATE uc_installation_updates SET commercial_version = ?, last_update_at = NOW(), last_backup_at = NOW(), last_backup_status = 'verified', compatibility_status = 'up_to_date', compatibility_note = NULL, open_cash_sessions = ? WHERE installation_uid = ?")
+                ->execute([substr((string) $data['target_version'], 0, 60), $cashVal, $instUid]);
+        } elseif ($preserveCash) {
+            $pdo->prepare("UPDATE uc_installation_updates SET commercial_version = ?, last_update_at = NOW(), last_backup_at = NOW(), last_backup_status = 'verified', compatibility_status = 'up_to_date', compatibility_note = NULL WHERE installation_uid = ?")
+                ->execute([substr((string) $data['target_version'], 0, 60), $instUid]);
+        } else {
+            $pdo->prepare("UPDATE uc_installation_updates SET commercial_version = ?, last_update_at = NOW(), last_backup_at = NOW(), last_backup_status = 'verified', compatibility_status = 'up_to_date', compatibility_note = NULL, open_cash_sessions = 0 WHERE installation_uid = ?")
+                ->execute([substr((string) $data['target_version'], 0, 60), $instUid]);
+        }
     }
 
     // Auto-pausa de distribución masiva ante error

@@ -41,10 +41,21 @@ if (!is_array($data)) {
 }
 
 // Actualizar telemetría estrictamente técnica (sin PII ni datos comerciales)
+$capsJson = null;
+if (isset($data['agent_capabilities']) && is_array($data['agent_capabilities'])) {
+    $capsNorm = [
+        'supports_open_cash_files_only' => !empty($data['agent_capabilities']['supports_open_cash_files_only']),
+        'supports_open_cash_compat_migrations' => !empty($data['agent_capabilities']['supports_open_cash_compat_migrations']),
+        'supports_dynamic_job_auth' => !empty($data['agent_capabilities']['supports_dynamic_job_auth']),
+        'max_protocol_minor' => max(0, (int) ($data['agent_capabilities']['max_protocol_minor'] ?? 0)),
+    ];
+    $capsJson = json_encode($capsNorm, JSON_UNESCAPED_SLASHES);
+}
 $pdo->prepare(
     'UPDATE uc_installation_updates SET
         commercial_version = ?, engine_version = ?, engine_build = ?, client_version = ?,
-        sw_cache_version = ?, agent_version = ?, schema_provenance = ?, schema_version = ?,
+        sw_cache_version = ?, agent_version = ?, agent_capabilities_json = COALESCE(?, agent_capabilities_json),
+        schema_provenance = ?, schema_version = ?,
         table_count = ?, trigger_count = ?, php_version = ?, mariadb_version = ?,
         open_cash_sessions = ?, disk_free_bytes = ?, last_backup_status = ?,
         last_checkin_at = NOW(), last_backup_at = COALESCE(?, last_backup_at),
@@ -57,6 +68,7 @@ $pdo->prepare(
     substr((string) ($data['client_version'] ?? ''), 0, 60) ?: null,
     substr((string) ($data['sw_cache_version'] ?? ''), 0, 120) ?: null,
     substr((string) ($data['agent_version'] ?? ''), 0, 40) ?: null,
+    $capsJson,
     substr((string) ($data['schema_provenance'] ?? ''), 0, 60) ?: null,
     substr((string) ($data['schema_version'] ?? ''), 0, 120) ?: null,
     max(0, (int) ($data['table_count'] ?? 0)),
@@ -114,6 +126,7 @@ $job = admin_uc_claim_job_for_installation($pdo, $instUid);
 echo json_encode([
     'ok' => true,
     'protocol' => 'flus-update-center/2',
+    'protocol_minor' => 1,
     'latest_version' => $latest,
     'latest_release_notes' => $latestNotes,
     'compatibility_status' => $compatStatus,
