@@ -889,84 +889,99 @@ if (!function_exists('admin_uc_channels')) {
         bool $isPilotStep = false,
         bool $preserveOpenCash = false
     ): array {
-        $stI = $pdo->prepare('SELECT * FROM uc_installation_updates WHERE installation_uid = ? LIMIT 1');
-        $stI->execute([$installationUid]);
-        $inst = $stI->fetch(PDO::FETCH_ASSOC);
-        if (!is_array($inst)) {
-            throw new RuntimeException('Instalación no encontrada.');
+        // Serializar por instalación para impedir carreras ante doble clic o dos admins simultáneos
+        $startedTx = !$pdo->inTransaction();
+        if ($startedTx) {
+            $pdo->beginTransaction();
         }
-        $stR = $pdo->prepare('SELECT * FROM uc_releases WHERE release_id = ? LIMIT 1');
-        $stR->execute([$releaseId]);
-        $rel = $stR->fetch(PDO::FETCH_ASSOC);
-        if (!is_array($rel)) {
-            throw new RuntimeException('Versión no encontrada.');
-        }
-        $compat = admin_uc_evaluate_compatibility($inst, $rel);
-        if (!$compat['compatible']) {
-            throw new RuntimeException('Instalación incompatible: ' . implode('; ', $compat['reasons']));
-        }
-        if (!empty($inst['commercial_version']) && !$compat['is_upgrade']) {
-            throw new RuntimeException('No se permite instalar una versión igual o anterior a la actual (' . $inst['commercial_version'] . ' → ' . $rel['version'] . ').');
-        }
-        if ((int) ($inst['updates_paused'] ?? 0) === 1) {
-            throw new RuntimeException('Este comercio tiene las actualizaciones pausadas. Reanudalas antes de autorizar una nueva.');
-        }
-        $allowedModes = ['now', 'after_cash_close', 'scheduled'];
-        if (!in_array($scheduleMode, $allowedModes, true)) {
-            throw new RuntimeException('Momento de ejecución inválido.');
-        }
-        $schedNorm = null;
-        if ($scheduledFor !== null && trim($scheduledFor) !== '') {
-            $tsSched = strtotime(trim($scheduledFor));
-            if ($tsSched === false) {
-                throw new RuntimeException('Fecha y hora programadas inválidas.');
+        try {
+            $stI = $pdo->prepare('SELECT * FROM uc_installation_updates WHERE installation_uid = ? LIMIT 1 FOR UPDATE');
+            $stI->execute([$installationUid]);
+            $inst = $stI->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($inst)) {
+                throw new RuntimeException('Instalación no encontrada.');
             }
-            $schedNorm = date('Y-m-d H:i:s', $tsSched);
-            $scheduleMode = 'scheduled';
-        } elseif ($scheduleMode === 'scheduled') {
-            throw new RuntimeException('Indicá la fecha y hora para programar la actualización.');
-        }
-        if ($preserveOpenCash && !$compat['open_cash_supported']) {
-            throw new RuntimeException($compat['open_cash_reason'] !== '' ? $compat['open_cash_reason'] : 'El paquete o el agente instalado no soporta conservar turnos abiertos.');
-        }
+            $stR = $pdo->prepare('SELECT * FROM uc_releases WHERE release_id = ? LIMIT 1');
+            $stR->execute([$releaseId]);
+            $rel = $stR->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($rel)) {
+                throw new RuntimeException('Versión no encontrada.');
+            }
+            $compat = admin_uc_evaluate_compatibility($inst, $rel);
+            if (!$compat['compatible']) {
+                throw new RuntimeException('Instalación incompatible: ' . implode('; ', $compat['reasons']));
+            }
+            if (!empty($inst['commercial_version']) && !$compat['is_upgrade']) {
+                throw new RuntimeException('No se permite instalar una versión igual o anterior a la actual (' . $inst['commercial_version'] . ' → ' . $rel['version'] . ').');
+            }
+            if ((int) ($inst['updates_paused'] ?? 0) === 1) {
+                throw new RuntimeException('Este comercio tiene las actualizaciones pausadas. Reanudalas antes de autorizar una nueva.');
+            }
+            $allowedModes = ['now', 'after_cash_close', 'scheduled'];
+            if (!in_array($scheduleMode, $allowedModes, true)) {
+                throw new RuntimeException('Momento de ejecución inválido.');
+            }
+            $schedNorm = null;
+            if ($scheduledFor !== null && trim($scheduledFor) !== '') {
+                $tsSched = strtotime(trim($scheduledFor));
+                if ($tsSched === false) {
+                    throw new RuntimeException('Fecha y hora programadas inválidas.');
+                }
+                $schedNorm = date('Y-m-d H:i:s', $tsSched);
+                $scheduleMode = 'scheduled';
+            } elseif ($scheduleMode === 'scheduled') {
+                throw new RuntimeException('Indicá la fecha y hora para programar la actualización.');
+            }
+            if ($preserveOpenCash && !$compat['open_cash_supported']) {
+                throw new RuntimeException($compat['open_cash_reason'] !== '' ? $compat['open_cash_reason'] : 'El paquete o el agente instalado no soporta conservar turnos abiertos.');
+            }
 
-        // Evitar jobs duplicados activos sobre la misma instalación
-        $stDup = $pdo->prepare(
-            "SELECT job_uid FROM uc_jobs WHERE installation_uid = ? AND state IN ('pending','waiting_schedule','waiting_cash_close','downloading','verifying','preparing','backing_up','maintenance','migrating','reconciling','activating','verifying_health','recovering') LIMIT 1"
-        );
-        $stDup->execute([$installationUid]);
-        $existingJob = $stDup->fetchColumn();
-        if ($existingJob !== false) {
-            throw new RuntimeException("Ya existe una actualización activa para este comercio ({$existingJob}).");
-        }
+            // Evitar jobs duplicados activos sobre la misma instalación
+            $stDup = $pdo->prepare(
+                "SELECT job_uid FROM uc_jobs WHERE installation_uid = ? AND state IN ('pending','waiting_schedule','waiting_cash_close','downloading','verifying','preparing','backing_up','maintenance','migrating','reconciling','activating','verifying_health','recovering') LIMIT 1 FOR UPDATE"
+            );
+            $stDup->execute([$installationUid]);
+            $existingJob = $stDup->fetchColumn();
+            if ($existingJob !== false) {
+                throw new RuntimeException("Ya existe una actualización activa para este comercio ({$existingJob}).");
+            }
 
-        $jobUid = 'ucj_' . bin2hex(random_bytes(10));
-        $initState = $schedNorm !== null ? 'waiting_schedule' : ($scheduleMode === 'after_cash_close' && (int) ($inst['open_cash_sessions'] ?? 0) > 0 ? 'waiting_cash_close' : 'pending');
-        $st = $pdo->prepare(
-            'INSERT INTO uc_jobs (
-                job_uid, rollout_id, installation_uid, release_id, target_version, from_version,
-                package_sha256, schedule_mode, scheduled_for, preserve_open_cash, state, is_pilot_step, authorized_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-        );
-        $st->execute([
-            $jobUid,
-            $rolloutId,
-            $installationUid,
-            $releaseId,
-            (string) $rel['version'],
-            $inst['commercial_version'] ?? null,
-            (string) $rel['zip_sha256'],
-            $scheduleMode,
-            $schedNorm,
-            $preserveOpenCash ? 1 : 0,
-            $initState,
-            $isPilotStep ? 1 : 0,
-            $actor,
-        ]);
-        $cashNote = $preserveOpenCash ? ', conservar_turno=sí' : '';
-        $pdo->prepare('INSERT INTO uc_job_events (job_uid, installation_uid, state, detail) VALUES (?, ?, ?, ?)')
-            ->execute([$jobUid, $installationUid, $initState, "Autorizada por {$actor} (modo={$scheduleMode}{$cashNote})"]);
-        return ['ok' => true, 'job_uid' => $jobUid, 'state' => $initState, 'preserve_open_cash' => $preserveOpenCash];
+            $jobUid = 'ucj_' . bin2hex(random_bytes(10));
+            $initState = $schedNorm !== null ? 'waiting_schedule' : ($scheduleMode === 'after_cash_close' && (int) ($inst['open_cash_sessions'] ?? 0) > 0 ? 'waiting_cash_close' : 'pending');
+            $st = $pdo->prepare(
+                'INSERT INTO uc_jobs (
+                    job_uid, rollout_id, installation_uid, release_id, target_version, from_version,
+                    package_sha256, schedule_mode, scheduled_for, preserve_open_cash, state, is_pilot_step, authorized_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            );
+            $st->execute([
+                $jobUid,
+                $rolloutId,
+                $installationUid,
+                $releaseId,
+                (string) $rel['version'],
+                $inst['commercial_version'] ?? null,
+                (string) $rel['zip_sha256'],
+                $scheduleMode,
+                $schedNorm,
+                $preserveOpenCash ? 1 : 0,
+                $initState,
+                $isPilotStep ? 1 : 0,
+                $actor,
+            ]);
+            $cashNote = $preserveOpenCash ? ', conservar_turno=sí' : '';
+            $pdo->prepare('INSERT INTO uc_job_events (job_uid, installation_uid, state, detail) VALUES (?, ?, ?, ?)')
+                ->execute([$jobUid, $installationUid, $initState, "Autorizada por {$actor} (modo={$scheduleMode}{$cashNote})"]);
+            if ($startedTx) {
+                $pdo->commit();
+            }
+            return ['ok' => true, 'job_uid' => $jobUid, 'state' => $initState, 'preserve_open_cash' => $preserveOpenCash];
+        } catch (Throwable $e) {
+            if ($startedTx && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 
     function admin_uc_create_rollout(PDO $pdo, array $installationUids, string $releaseId, array $opts = [], string $actor = 'admin'): array
@@ -1135,7 +1150,33 @@ if (!function_exists('admin_uc_channels')) {
             return null;
         }
         if (!$rid) {
-            return $candidate; // Standalone jobs have no rollout capacity to allocate.
+            if ($pdo->inTransaction()) {
+                return $candidate;
+            }
+            $pdo->beginTransaction();
+            try {
+                $lock = $pdo->prepare('SELECT updates_paused FROM uc_installation_updates WHERE installation_uid = ? FOR UPDATE');
+                $lock->execute([$installationUid]);
+                if ((string)$lock->fetchColumn() !== '0') {
+                    return null;
+                }
+                $claim = $pdo->prepare(
+                    "UPDATE uc_jobs SET state='downloading', updated_at=NOW()
+                     WHERE job_uid=? AND installation_uid=?
+                       AND (state IN ('pending','waiting_schedule','waiting_cash_close')
+                       OR (state='downloading' AND updated_at < DATE_SUB(NOW(), INTERVAL 5 MINUTE)))"
+                );
+                $claim->execute([$candidate['job_uid'], $installationUid]);
+                if ($claim->rowCount() !== 1) {
+                    return null;
+                }
+                $pdo->commit();
+                return $candidate;
+            } finally {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+            }
         }
 
         // The first consistent read must occur AFTER the rollout mutex is acquired.

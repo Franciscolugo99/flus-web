@@ -308,6 +308,25 @@
     });
   });
 
+  // Guard anti doble envío en formularios de Update Center (sin alert/confirm nativo)
+  document.querySelectorAll('.uc-wrap form, .uc-modal form').forEach((form) => {
+    form.addEventListener('submit', () => {
+      const btn = form.querySelector('button[type="submit"]');
+      if (!btn || btn.dataset.ucSubmitting === '1') return;
+      btn.dataset.ucSubmitting = '1';
+      btn.dataset.ucOrigText = btn.textContent || '';
+      btn.disabled = true;
+      btn.textContent = 'Procesando...';
+    });
+  });
+  window.addEventListener('pageshow', () => {
+    document.querySelectorAll('button[data-uc-submitting="1"]').forEach((btn) => {
+      btn.dataset.ucSubmitting = '0';
+      btn.disabled = false;
+      if (btn.dataset.ucOrigText) btn.textContent = btn.dataset.ucOrigText;
+    });
+  });
+
   // Filtrado en vivo de historial
   const hqInput = document.getElementById('ucHistQ');
   const hstSel = document.getElementById('ucHistState');
