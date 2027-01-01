@@ -1,0 +1,124 @@
+{
+  "timestamp_utc": "2027-01-01T03:22:15.409Z",
+  "base_url": "https://admin-test.flus.com.ar/admin",
+  "ui_flows": {
+    "login_ok": true,
+    "create_job_via_modal": {
+      "target_uid": "uc3_store_r2",
+      "flash": "Actualización autorizada para el comercio (ucj_2cb7d00db5eddc6c5aba)."
+    },
+    "cancel_job_via_confirm_modal": {
+      "ok": true,
+      "flash": "Actualización cancelada antes del punto de compromiso."
+    },
+    "withdraw_and_republish": {
+      "ok": true
+    }
+  },
+  "viewports": {
+    "1920x1080": {
+      "dark": {
+        "scrollWidth": 1920,
+        "clientWidth": 1920,
+        "overflowPx": 0,
+        "theme": "dark"
+      },
+      "light": {
+        "scrollWidth": 1920,
+        "clientWidth": 1920,
+        "overflowPx": 0,
+        "theme": "light"
+      }
+    },
+    "1366x768": {
+      "dark": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "overflowPx": 0,
+        "theme": "dark"
+      },
+      "light": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "overflowPx": 0,
+        "theme": "light"
+      }
+    },
+    "1280x720": {
+      "dark": {
+        "scrollWidth": 1280,
+        "clientWidth": 1280,
+        "overflowPx": 0,
+        "theme": "dark"
+      },
+      "light": {
+        "scrollWidth": 1280,
+        "clientWidth": 1280,
+        "overflowPx": 0,
+        "theme": "light"
+      }
+    },
+    "1024x768": {
+      "dark": {
+        "scrollWidth": 1024,
+        "clientWidth": 1024,
+        "overflowPx": 0,
+        "theme": "dark"
+      },
+      "light": {
+        "scrollWidth": 1024,
+        "clientWidth": 1024,
+        "overflowPx": 0,
+        "theme": "light"
+      }
+    },
+    "768x1024": {
+      "dark": {
+        "scrollWidth": 768,
+        "clientWidth": 768,
+        "overflowPx": 0,
+        "theme": "dark"
+      },
+      "light": {
+        "scrollWidth": 768,
+        "clientWidth": 768,
+        "overflowPx": 0,
+        "theme": "light"
+      }
+    },
+    "390x844": {
+      "dark": {
+        "scrollWidth": 390,
+        "clientWidth": 390,
+        "overflowPx": 0,
+        "theme": "dark"
+      },
+      "light": {
+        "scrollWidth": 390,
+        "clientWidth": 390,
+        "overflowPx": 0,
+        "theme": "light"
+      }
+    },
+    "360x800": {
+      "dark": {
+        "scrollWidth": 360,
+        "clientWidth": 360,
+        "overflowPx": 0,
+        "theme": "dark"
+      },
+      "light": {
+        "scrollWidth": 360,
+        "clientWidth": 360,
+        "overflowPx": 0,
+        "theme": "light"
+      }
+    }
+  },
+  "console_errors": [],
+  "page_errors": [],
+  "failed_local_requests": [],
+  "dialogs_seen": [],
+  "php_error_hits": [],
+  "ok": true
+}

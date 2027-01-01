@@ -1,0 +1,114 @@
+{
+    "ok": true,
+    "timestamp_utc": "2027-01-01T03:20:15+00:00",
+    "php_version": "8.4.29",
+    "php_binary": "/opt/alt/php84/usr/bin/php",
+    "env_guards": {
+        "staging_private_perms": "0700",
+        "zip_sha256_verified": true,
+        "has_cloud_settings_php": false,
+        "has_layout_header_php": true,
+        "has_config_local_php": true,
+        "layout_header_has_updates_link": true,
+        "layout_header_has_cloud_settings_link": false
+    },
+    "backup": {
+        "dir": "/home/flusar/uc_lab_r3/private/backup_v21_pre",
+        "perms": "0700",
+        "files_backed_up": 9,
+        "pre_hashes": {
+            "admin/database/update_center.sql": "a2544800df53cdea1fa7b33dc510e17301ec4d633e89578df2361591aa6fb477",
+            "admin/includes/update-center.php": "ce473c4b360b039a682c1319b79fabe39f8e8c54cb11cfb646acc9c7e0e7f9a5",
+            "admin/api/update-checkin.php": "9d552591282160dfbb872bf81a6782bcf8f8ea1f646338310cb617e401c936b1",
+            "admin/api/update-report.php": "b25c81c4848328af674030613931d4ba2330df3016561ef167efee1ee28aa608",
+            "admin/updates.php": "b257440ed064625529b8d71a05b51cbade474a6db172e11e824b2b7a26cab7b3",
+            "admin/assets/css/update-center.css": "fa6820f965abb23a2b617962cb4b797e2a080a4e5e7fc58c7c8ad8ea8e900c89",
+            "admin/assets/js/update-center.js": "9cf7d23bfb0725ef33a243beb46fe108ded21c17f0d5fc5c5fbaf58832af8e49",
+            "admin/includes/layout-header.php": "7d042de8ebe8512b6e3479744aa00893f4ebb1c3321f614cef06f10667ec01d2",
+            "admin/config/config.local.php": "a5ec715019ef28a617704dcea0b297974a5d0b4bc341c6f2c7b16ff8d01963a3"
+        }
+    },
+    "upgrade": {
+        "applied_count": 7,
+        "applied_files": [
+            "admin/database/update_center.sql",
+            "admin/includes/update-center.php",
+            "admin/api/update-checkin.php",
+            "admin/api/update-report.php",
+            "admin/updates.php",
+            "admin/assets/css/update-center.css",
+            "admin/assets/js/update-center.js"
+        ],
+        "preserved_files_byte_identical": true,
+        "css_perms": "0644",
+        "js_perms": "0644"
+    },
+    "rollback_drill": {
+        "file_tested": "admin/assets/js/update-center.js",
+        "restored_pre_sha_ok": true,
+        "reapplied_v21_sha_ok": true
+    },
+    "automation_probe": {
+        "php_cli_version": "8.4.29",
+        "php_cli_binary": "/opt/alt/php84/usr/bin/php",
+        "memory_limit": "512M",
+        "max_execution_time": 0,
+        "system_flock_binary": "/usr/bin/flock",
+        "php_flock_overlap_blocked": true,
+        "zip_loaded": true,
+        "openssl_loaded": true,
+        "curl_loaded": true,
+        "disable_functions": "exec, passthru, pcntl_exec, popen, proc_close, link, proc_get_status, proc_nice, proc_open, proc_terminate, shell_exec, system, symlink, socket_create"
+    },
+    "db_check": {
+        "database": "flusar_uc3admin",
+        "mariadb_version": "11.4.14-MariaDB-cll-lve",
+        "agent_capabilities_col_present": true,
+        "preserve_open_cash_col_present": true,
+        "pre_counts": {
+            "clients": 0,
+            "licenses": 0,
+            "admin_users": 1,
+            "web_instances": 0
+        },
+        "post_counts": {
+            "clients": 0,
+            "licenses": 0,
+            "admin_users": 1,
+            "web_instances": 0
+        },
+        "non_uc_counts_unchanged": true
+    },
+    "fixtures": {
+        "master_key_bytes": 32,
+        "staging_release_policy": "pinned_sha256",
+        "qa_user_ready": true,
+        "stores_ready": {
+            "stg_kiosco_01": {
+                "has_secret": true,
+                "channel": "pilot"
+            },
+            "stg_piloto_02": {
+                "has_secret": true,
+                "channel": "pilot"
+            },
+            "stg_capaz_03": {
+                "has_secret": true,
+                "channel": "pilot"
+            },
+            "stg_incompat_04": {
+                "has_secret": true,
+                "channel": "stable"
+            }
+        }
+    },
+    "live_https_concurrency": {
+        "unsigned_http": 401,
+        "cross_store_hmac_http": 401,
+        "replay_first_http": 200,
+        "replay_second_http": 409,
+        "rollout_max1_claimed_count": 1,
+        "report_burst_3_ok": 3,
+        "ok": true
+    }
+}

@@ -1,0 +1,10 @@
+=== Multi-Process Concurrency & Trust Policy Suite (MariaDB 11.4.14-MariaDB) ===
+  [PASS] C01 2 admins simultáneos -> 1 éxito, 1 rechazo, 0 duplicados
+  [PASS] C02 Rollout max_concurrency=1 con 2 check-ins simultáneos reclama exactamente 1
+  [PASS] C03 Rollout max_concurrency=2 con 3 check-ins simultáneos reclama exactamente 2
+  [PASS] C04 Ráfaga de 4 reportes simultáneos procesada sin errores ni pérdidas
+  [PASS] C05 Autorización HMAC perteneciente a otro comercio rechazada
+  [PASS] C06 Orden waiting_cash_close tras 6 h NO se marca como atascada
+  [PASS] C07 Descarga de versión revocada rechazada con HTTP 403
+
+SUMMARY: 7 PASS / 0 FAIL
