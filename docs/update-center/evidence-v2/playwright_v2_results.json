@@ -1,0 +1,175 @@
+{
+  "timestamp_utc": "2027-01-01T00:04:48.932Z",
+  "pages": {
+    "login": {
+      "http": 200,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "overflowPx": 0,
+        "bodyBg": "rgb(10, 13, 20)",
+        "bodyColor": "rgb(226, 230, 240)",
+        "theme": "dark"
+      }
+    },
+    "dashboard": {
+      "http": 200,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "overflowPx": 0,
+        "bodyBg": "rgb(10, 13, 20)",
+        "bodyColor": "rgb(226, 230, 240)",
+        "theme": "dark"
+      },
+      "has_updates_nav": true,
+      "has_cloud_nav": true
+    },
+    "clients": {
+      "http": 200,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "overflowPx": 0,
+        "bodyBg": "rgb(10, 13, 20)",
+        "bodyColor": "rgb(226, 230, 240)",
+        "theme": "dark"
+      },
+      "has_updates_nav": true,
+      "has_cloud_nav": true
+    },
+    "licenses": {
+      "http": 200,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "overflowPx": 0,
+        "bodyBg": "rgb(10, 13, 20)",
+        "bodyColor": "rgb(226, 230, 240)",
+        "theme": "dark"
+      },
+      "has_updates_nav": true,
+      "has_cloud_nav": true
+    },
+    "cloud_sync": {
+      "http": 200,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "overflowPx": 0,
+        "bodyBg": "rgb(10, 13, 20)",
+        "bodyColor": "rgb(226, 230, 240)",
+        "theme": "dark"
+      },
+      "has_updates_nav": true,
+      "has_cloud_nav": true
+    },
+    "web_instances": {
+      "http": 200,
+      "overflow": {
+        "scrollWidth": 1366,
+        "clientWidth": 1366,
+        "overflowPx": 0,
+        "bodyBg": "rgb(10, 13, 20)",
+        "bodyColor": "rgb(226, 230, 240)",
+        "theme": "dark"
+      },
+      "has_updates_nav": true,
+      "has_cloud_nav": true
+    }
+  },
+  "updates_checks": {
+    "http": 200,
+    "resumen_overflow": {
+      "scrollWidth": 1366,
+      "clientWidth": 1366,
+      "overflowPx": 0,
+      "bodyBg": "rgb(10, 13, 20)",
+      "bodyColor": "rgb(226, 230, 240)",
+      "theme": "dark"
+    },
+    "has_nrkiosco_uid": true,
+    "has_rc2": true,
+    "has_141": true,
+    "instalaciones_overflow": {
+      "scrollWidth": 1366,
+      "clientWidth": 1366,
+      "overflowPx": 0,
+      "bodyBg": "rgb(10, 13, 20)",
+      "bodyColor": "rgb(226, 230, 240)",
+      "theme": "dark"
+    },
+    "modal_legacy": {
+      "open": true,
+      "preserve_disabled": true,
+      "schedule_hidden_by_default": true
+    },
+    "modal_schedule_revealed": true,
+    "versiones_has_withdraw": true,
+    "versiones_overflow": {
+      "scrollWidth": 1366,
+      "clientWidth": 1366,
+      "overflowPx": 0,
+      "bodyBg": "rgb(10, 13, 20)",
+      "bodyColor": "rgb(226, 230, 240)",
+      "theme": "dark"
+    },
+    "bulk_outdated_checked": 1,
+    "masivas_overflow": {
+      "scrollWidth": 1366,
+      "clientWidth": 1366,
+      "overflowPx": 0,
+      "bodyBg": "rgb(10, 13, 20)",
+      "bodyColor": "rgb(226, 230, 240)",
+      "theme": "dark"
+    },
+    "historial_overflow": {
+      "scrollWidth": 1366,
+      "clientWidth": 1366,
+      "overflowPx": 0,
+      "bodyBg": "rgb(10, 13, 20)",
+      "bodyColor": "rgb(226, 230, 240)",
+      "theme": "dark"
+    },
+    "timeline_stages_count": 12
+  },
+  "mobile_checks": {
+    "updates_dark": {
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowPx": 0,
+      "bodyBg": "rgb(10, 13, 20)",
+      "bodyColor": "rgb(226, 230, 240)",
+      "theme": "dark"
+    },
+    "updates_light": {
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowPx": 0,
+      "bodyBg": "rgb(244, 246, 251)",
+      "bodyColor": "rgb(15, 23, 42)",
+      "theme": "light"
+    },
+    "drawer": {
+      "updates_visible": true,
+      "cloud_visible": true
+    }
+  },
+  "theme_checks": {
+    "light": {
+      "scrollWidth": 1366,
+      "clientWidth": 1366,
+      "overflowPx": 0,
+      "bodyBg": "rgb(244, 246, 251)",
+      "bodyColor": "rgb(15, 23, 42)",
+      "theme": "light"
+    }
+  },
+  "dialogs_seen": [],
+  "console_errors": [],
+  "page_errors": [],
+  "failed_local_requests": [],
+  "external_warnings": [],
+  "php_error_hits": [],
+  "ok": true
+}

@@ -1,0 +1,19 @@
+=== FLUS Admin Update Center v2.1 Comprehensive Suite (MariaDB 11.4.14-MariaDB) ===
+  [PASS] S01 signed_keyring publica 1.4.1 y 1.4.2 sin pinned SHA manual
+  [PASS] S02 signed_keyring bloquea canal no autorizado (lab) en producción
+  [PASS] S03 pinned_sha256 sigue rechazando hash distinto (fail-closed)
+  [PASS] S04 Anti-downgrade rechaza versión anterior (1.4.1) e igual (1.4.2)
+  [PASS] S05 Comercio incompatible (PHP/MariaDB/untracked) bloqueado
+  [PASS] S06 Orden programada exige fecha y entra en waiting_schedule
+  [PASS] S07 Agente legacy bloquea preserve_open_cash=1 y after_cash_close espera cierre
+  [PASS] S08 Check-in v2.1 HTTP 200 persiste agent_capabilities y responde protocol_minor=1
+  [PASS] S09 Agente capaz recibe preserve_open_cash=true + HMAC authorization (B_COMPAT bloqueado)
+  [PASS] S10 Completar orden preserve_open_cash=1 conserva open_cash_sessions=1
+  [PASS] S11 Retirar bloquea nuevas órdenes y re-publicar las habilita
+  [PASS] S12 Rollout omite tienda con orden activa y resume conteos reales
+  [PASS] S13 Fallo auto-pausa rollout; recuperación cierra y bloquea reportes tardíos
+  [PASS] S14 Revocación cancela órdenes en espera y propaga revoked_releases
+  [PASS] S15 Orden duplicada activa para la misma instalación bloqueada
+  [PASS] S16 Mensajes humanos de error y cálculo de duración correctos
+
+SUMMARY: 16 PASS / 0 FAIL
